@@ -588,3 +588,174 @@ def test_verify_no_os93_writes_closes_real_hfs_reader(tmp_path, monkeypatch):
         stage2._verify_no_os93_writes(disk)
     assert len(opened_readers) == 2
     assert opened_readers[1].fp.closed
+
+
+def test_first_setup_checkbox_value_ignores_scrollbar_and_buttons():
+    setup_raw = {
+        "frontWindowIndex": 0,
+        "windows": [{
+            "items": [
+                # Scrollbar at smaller top on the right (value=0) must be ignored.
+                {
+                    "type": "control",
+                    "value": 0,
+                    "rect": {"left": 388, "top": 47, "right": 404, "bottom": 210},
+                },
+                # Push button (width > 32) must be ignored.
+                {
+                    "type": "control",
+                    "value": 0,
+                    "rect": {"left": 280, "top": 230, "right": 360, "bottom": 250},
+                },
+                # Second row checkbox (unchecked) at larger top.
+                {
+                    "type": "control",
+                    "rect": {"left": 24, "top": 84, "right": 40, "bottom": 100},
+                    "live": {"value": 0},
+                },
+                # First row checkbox (checked) at top=50, left=24.
+                {
+                    "type": "control",
+                    "rect": {"left": 24, "top": 50, "right": 40, "bottom": 66},
+                    "live": {"value": 1},
+                },
+            ],
+        }],
+    }
+    assert stage2._first_setup_checkbox_value(setup_raw) == 1
+
+
+def test_check_sheepssl_guide_in_ie5_dismisses_error_dialog_and_quit_prompt(tmp_path, monkeypatch, virtual_time):
+    from types import SimpleNamespace
+
+    virtual_time(stage2)
+    bounds = {"left": 0, "top": 20, "right": 600, "bottom": 450}
+
+    def snap_ie5_error():
+        s = stage2.uidump.Snapshot({
+            "frontWindowIndex": 0,
+            "windows": [
+                {
+                    "index": 0,
+                    "title": "Error",
+                    "visible": True,
+                    "active": True,
+                    "isDialog": True,
+                    "contentBounds": bounds,
+                    "structBounds": bounds,
+                    "items": [{
+                        "index": 1,
+                        "type": "button",
+                        "text": "OK",
+                        "enabled": True,
+                        "rect": {"left": 10, "top": 10, "right": 60, "bottom": 30},
+                    }],
+                },
+                {
+                    "index": 1,
+                    "title": "Install the SheepStation certificate",
+                    "visible": True,
+                    "active": False,
+                    "isDialog": False,
+                    "contentBounds": bounds,
+                    "structBounds": bounds,
+                    "items": [],
+                },
+            ],
+        })
+        s.foreground_process = SimpleNamespace(name="Internet Explorer", type_hex="4150504c", signature_hex="4d534945")
+        return s
+
+    def snap_ie5_guide():
+        s = stage2.uidump.Snapshot({
+            "frontWindowIndex": 0,
+            "windows": [{
+                "index": 0,
+                "title": "Install the SheepStation certificate",
+                "visible": True,
+                "active": True,
+                "isDialog": False,
+                "contentBounds": bounds,
+                "structBounds": bounds,
+                "items": [],
+            }],
+        })
+        s.foreground_process = SimpleNamespace(name="Internet Explorer", type_hex="4150504c", signature_hex="4d534945")
+        return s
+
+    def snap_ie5_quit_dialog():
+        s = stage2.uidump.Snapshot({
+            "frontWindowIndex": 0,
+            "frontWindowIsDialogRecord": True,
+            "windows": [{
+                "index": 0,
+                "title": "",
+                "visible": True,
+                "active": True,
+                "isDialog": True,
+                "contentBounds": bounds,
+                "structBounds": bounds,
+                "items": [],
+            }],
+        })
+        s.foreground_process = SimpleNamespace(name="Internet Explorer", type_hex="4150504c", signature_hex="4d534945")
+        return s
+
+    def snap_finder():
+        s = stage2.uidump.Snapshot({
+            "frontWindowIndex": 0,
+            "windows": [{
+                "index": 0,
+                "title": "Desktop",
+                "role": "desktop",
+                "visible": True,
+                "contentBounds": bounds,
+                "structBounds": bounds,
+                "items": [],
+            }],
+        })
+        s.foreground_process = SimpleNamespace(name="Finder", type_hex="464e4452", signature_hex="4d414353")
+        return s
+
+    class FakeGuard:
+        def action(self, fn):
+            return fn()
+
+        def read_text(self, path):
+            return "[SHEEPSSL] conn=1 plain_request=\"GET 10.0.2.2 /\" served=index bytes=3773\n"
+
+    class FakeConsole:
+        def __init__(self):
+            self.keys = []
+            self.captures = []
+
+        def key(self, k):
+            self.keys.append(k)
+
+        def type_text(self, t, delay=0.04):
+            pass
+
+        def capture(self, path):
+            self.captures.append(path)
+
+    clicks = []
+    snaps = [snap_ie5_error(), snap_ie5_error(), snap_ie5_guide(), snap_ie5_quit_dialog(), snap_finder()]
+
+    monkeypatch.setattr(stage2, "_open_finder_sequence", lambda *a, **kw: None)
+    monkeypatch.setattr(stage2, "_snapshot", lambda g, d: snaps.pop(0))
+    monkeypatch.setattr(stage2.uidump, "click_item", lambda c, s, w, **kw: clicks.append((w.title, kw)))
+    monkeypatch.setattr(stage2.uidump, "qualified_finder_owner", lambda s: s.foreground_process.signature_hex == "4d414353")
+
+    ctx = SimpleNamespace(
+        guard=FakeGuard(),
+        console=FakeConsole(),
+        ui_dir=tmp_path / "ui",
+        proc=None,
+        boot_log=tmp_path / "boot.log",
+        leg_dir=tmp_path,
+    )
+    res = stage2._check_sheepssl_guide_in_ie5(ctx, "AA:BB", "CC:DD")
+    assert res == {"ie5_checked": "verified", "sha1_tbs": "AA:BB", "md5_der": "CC:DD"}
+    assert clicks == [("Error", {"text": "OK", "type": "button"})]
+    assert "return" in ctx.console.keys
+    assert ctx.console.captures == [tmp_path / "sheepssl-guide-ie5.png"]

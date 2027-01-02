@@ -958,6 +958,28 @@ def run_scenario2(args: argparse.Namespace) -> dict[str, Any]:
     return verdict
 
 
+def _first_setup_checkbox_value(setup_raw: dict[str, Any]) -> int:
+    """Return the value of the topmost row checkbox in Setup Guest Tools (excluding scrollbars/buttons)."""
+    raw_wins = setup_raw.get("windows") or []
+    fidx = int(setup_raw.get("frontWindowIndex", 0) or 0)
+    controls: list[tuple[int, dict[str, Any]]] = []
+    for it in raw_wins[fidx].get("items") or []:
+        if it.get("type") != "control":
+            continue
+        rect = it.get("rect") or (it.get("live") or {}).get("rect")
+        if not rect:
+            continue
+        width = int(rect["right"]) - int(rect["left"])
+        height = int(rect["bottom"]) - int(rect["top"])
+        left = int(rect["left"])
+        if width <= 32 and height <= 32 and left < 200:
+            controls.append((int(rect["top"]), it))
+    controls.sort(key=lambda pair: pair[0])
+    require(bool(controls), "expected checkboxes in Setup Guest Tools")
+    first = controls[0][1]
+    return int((first.get("live") or {}).get("value", first.get("value", 0)))
+
+
 def _check_sheepssl_guide_in_ie5(
     ctx: SimpleNamespace,
     expected_sha1: str,
@@ -996,9 +1018,27 @@ def _check_sheepssl_guide_in_ie5(
     while time.monotonic() < guide_deadline:
         snap = _snapshot(ctx.guard, ctx.ui_dir)
         log_now = ctx.guard.read_text(ctx.boot_log)
-        win = snap.front_window()
-        if (win and "Install the SheepStation certificate" in win.title
-                and "[SHEEPSSL]" in log_now and "served=" in log_now):
+        front = snap.front_window()
+        if front and front.is_dialog:
+            if any(it.text == "OK" and it.enabled for it in front.items):
+                ctx.guard.action(
+                    lambda s=snap, w=front: uidump.click_item(
+                        ctx.console, s, w, text="OK", type="button"
+                    )
+                )
+            else:
+                ctx.console.key("return")
+            time.sleep(0.3)
+            continue
+        if (
+            not (front and front.is_dialog)
+            and any(
+                w.visible and "Install the SheepStation certificate" in w.title
+                for w in snap.windows
+            )
+            and "[SHEEPSSL]" in log_now
+            and "served=" in log_now
+        ):
             ctx.console.capture(ctx.leg_dir / "sheepssl-guide-ie5.png")
             break
         time.sleep(0.5)
@@ -1008,8 +1048,16 @@ def _check_sheepssl_guide_in_ie5(
     ctx.console.key("super-q")
     quit_deadline = time.monotonic() + 20.0
     while time.monotonic() < quit_deadline:
-        if uidump.qualified_finder_owner(_snapshot(ctx.guard, ctx.ui_dir)):
+        snap = _snapshot(ctx.guard, ctx.ui_dir)
+        if uidump.qualified_finder_owner(snap):
             break
+        front = snap.front_window()
+        if (
+            snap.modal_active
+            or snap.front_window_is_dialog_record
+            or (front and front.is_dialog)
+        ):
+            ctx.console.key("return")
         time.sleep(0.4)
     return {"ie5_checked": "verified", "sha1_tbs": expected_sha1, "md5_der": expected_md5}
 
@@ -1102,14 +1150,7 @@ def run_scenario3(args: argparse.Namespace) -> dict[str, Any]:
             button_text="Cancel",
             forbidden_substrings=("SheepSSL is off",),
         )
-        raw_wins = setup_snap["raw"].get("windows") or []
-        fidx = int(setup_snap["raw"].get("frontWindowIndex", 0) or 0)
-        controls = [
-            it for it in (raw_wins[fidx].get("items") or []) if it.get("type") == "control"
-        ]
-        controls.sort(key=lambda it: int((it.get("rect") or (it.get("live") or {}).get("rect") or {}).get("top", 0)))
-        require(controls, "expected checkboxes in Setup Guest Tools")
-        cert_val = int((controls[0].get("live") or {}).get("value", controls[0].get("value", 0)))
+        cert_val = _first_setup_checkbox_value(setup_snap["raw"])
         require(cert_val == 1, f"expected Secure Web Certificate checked via NS_GS_FLAG_SHEEPSSL_EFFECTIVE, got {cert_val}")
         _close_finder_windows(ctx.guard, ctx.console, ctx.ui_dir)
 
