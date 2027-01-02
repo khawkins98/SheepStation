@@ -87,6 +87,36 @@ def extract_brace_block(source: str, start_marker: str) -> str:
 
 
 class SnapshotRestoreUiReadyTests(unittest.TestCase):
+    def test_restoring_ends_when_the_restore_completes(self) -> None:
+        # The MCP tools refuse a Mac while `restoring` is true. It used to mean "this run was
+        # launched as a restore", so a resumed Mac was refused until it was shut down.
+        status = extract_brace_block(SNAPSHOT_RT_CPP.read_text(encoding="utf-8"),
+                                     'extern "C" void ss_snapshot_get_restore_status(')
+        harness = r"""
+#include <atomic>
+#include <cassert>
+static std::atomic<bool> g_was_restore_launch{false}, g_restore_completed{false};
+""" + status + r"""
+static bool is(bool restoring, bool completed) {
+    bool r = !restoring, c = !completed;
+    ss_snapshot_get_restore_status(&r, &c);
+    bool only = !restoring;
+    ss_snapshot_get_restore_status(&only, nullptr);
+    return r == restoring && c == completed && only == restoring;
+}
+int main() {
+    assert(is(false, false));               // cold boot
+    g_was_restore_launch = true;
+    assert(is(true, false));                // the restore is running
+    g_restore_completed = true;
+    assert(is(false, true));                // the Mac runs again
+}
+"""
+        with tempfile.TemporaryDirectory() as td:
+            subprocess.run([*_cxx(), "-std=c++17", "-x", "c++", "-", "-o", "status"],
+                           cwd=td, input=harness, text=True, check=True, timeout=60)
+            subprocess.run(["./status"], cwd=td, check=True, timeout=60)
+
     def test_failed_xpram_save_refuses_snapshot_and_keeps_watchdog_dirty(self) -> None:
         # Exercise the production flush and checkpoint against a real failed write,
         # without requiring a booted VM or relying on permissions under root.
