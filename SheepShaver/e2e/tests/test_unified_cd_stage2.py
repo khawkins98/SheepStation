@@ -826,3 +826,33 @@ def test_close_finder_windows_activates_and_closes_windows_behind_desktop(tmp_pa
 
     stage2._close_finder_windows(FakeGuard(), FakeConsole(), tmp_path / "ui")
     assert events == [("click_window", "Internet Explorer 5"), ("key", "super-w")]
+
+
+def test_run_live_resolves_symlinked_iso_path(tmp_path, monkeypatch):
+    real_iso = tmp_path / "real.iso"
+    real_iso.write_bytes(b"iso")
+    link_iso = tmp_path / "link.iso"
+    link_iso.symlink_to(real_iso)
+    disc = tmp_path / "disc"
+    disc.mkdir()
+    out = tmp_path / "out"
+
+    seen = {}
+
+    monkeypatch.setattr(
+        stage2,
+        "verify_unified_bundle",
+        lambda d: {"bundle_dir": str(d), "image": "x", "image_sha256": "y", "disc_version": 1},
+    )
+    monkeypatch.setattr(stage2, "run_scenario3", lambda a: seen.setdefault("iso", a.iso))
+
+    args = stage2.parse_args([
+        "--scenario", "scenario3-occupied-atapi-disk-fallback",
+        "--package-binary", "/bin/true",
+        "--emulator", "/bin/true",
+        "--iso", str(link_iso),
+        "--disc", str(disc),
+        "--out", str(out),
+    ])
+    stage2.run_live(args)
+    assert seen["iso"] == real_iso.resolve()

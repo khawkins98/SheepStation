@@ -1233,6 +1233,8 @@ def run_scenario3(args: argparse.Namespace) -> dict[str, Any]:
         ro_ins = adapter.insert_sheepstation_disc(vm_ro_id)
         require(ro_ins.get("route") == "transient-disk", f"expected transient-disk in RO subcheck: {ro_ins}")
         _wait_volume_mounted(ctx.guard, ctx.client, ro_ins["disc"], timeout=30.0)
+        _wait_unified_cd_auto_open(ctx.guard, ctx.ui_dir, ctx.console, ctx.proc, timeout=8.0)
+        _close_finder_windows(ctx.guard, ctx.console, ctx.ui_dir)
         ro_snap = ctx.guard.action(
             lambda: rpc.rpc_save_snapshot(ctx.client, root / "refused-hle-disk-0")
         )
@@ -1330,6 +1332,7 @@ def run_scenario4(args: argparse.Namespace) -> dict[str, Any]:
 
 def run_live(args: argparse.Namespace) -> None:
     """Live 9.2.2 Stage 2 execution entry point (requires built unified CD & Wave 3 lease)."""
+    args.iso = args.iso.resolve(strict=True)
     bundle_info = verify_unified_bundle(args.disc)
     args.out.mkdir(parents=True, exist_ok=True)
     (args.out / "bundle.json").write_text(json.dumps(bundle_info, indent=2) + "\n", encoding="utf-8")
