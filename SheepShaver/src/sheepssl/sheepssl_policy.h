@@ -71,6 +71,12 @@ std::string state_dir_for(const char *env_dir, const char *home);
 std::string ca_http_response(const std::string &head, const std::string &ca_der,
                              std::string &served);
 
+// Compute canonical browser fingerprints from a DER-encoded X.509 certificate:
+// sha1_tbs = uppercase colon-separated SHA-1 of TBSCertificate (IE5 "Fingerprint"),
+// md5_der  = uppercase colon-separated MD5 of full DER certificate (Navigator).
+// Returns false cleanly without out-of-bounds reads on empty/truncated/malformed DER.
+bool ca_fingerprints(const std::string &ca_der, std::string &sha1_tbs, std::string &md5_der);
+
 // A request line (or other guest-supplied text) made safe for one log line:
 // printable ASCII only, '"' and '\\' escaped, at most max bytes plus "...".
 std::string log_safe(const std::string &s, size_t max = 200);

@@ -78,11 +78,11 @@ export function renderGuestServices(service: DiskService | null | undefined, run
     </section>
     ${active ? `<section class="settings-editor-group guest-services">
       <div class="settings-editor-group__heading"><h3>Software delivery</h3>
-        <strong role="status">${service.runtime ? "Runtime installers" : service.updates ? "Sheep Updates" : service.depot ? "Sheep Depot" : "Off"}</strong></div>
+        <strong role="status">${service.runtime ? "Runtime installers" : service.updates ? "SheepStation Disc" : service.depot ? "Sheep Depot" : "Off"}</strong></div>
       ${service.runtime ? `<p>${RUNTIME_STEPS}</p>
         <button class="btn btn-secondary" data-action="guest-runtime-eject">Eject Runtime Disc</button>`
       : service.updates ? `<p>${UPDATE_STEPS}</p>
-        <button class="btn btn-secondary" data-action="guest-updates-eject">Eject Sheep Updates</button>`
+        <button class="btn btn-secondary" data-action="guest-updates-eject">Eject SheepStation Disc</button>`
       : service.depot ? `<p>In SheepFetch, press ⌘H to open the disc. Download a release, then open SheepPkg and press ⌘H to review it.</p>
         <button class="btn btn-secondary" data-action="guest-depot-eject">Eject Depot</button>`
       : `<p>${service.unclassic_disk_attached
@@ -94,7 +94,7 @@ export function renderGuestServices(service: DiskService | null | undefined, run
         <button class="btn btn-secondary" data-action="guest-updates-cached" ${service.unclassic_disk_attached ? "disabled" : ""}>Insert Cached Copy</button>
         </div>` : ""}
         <div class="guest-services__choices">
-        <button class="btn btn-secondary" data-action="guest-updates-insert" ${service.unclassic_disk_attached ? "disabled" : ""}>Insert Sheep Updates…</button>
+        <button class="btn btn-secondary" data-action="guest-updates-insert" ${service.unclassic_disk_attached ? "disabled" : ""}>Insert SheepStation Disc…</button>
         <button class="btn btn-secondary" data-action="guest-runtime-insert" ${service.unclassic_disk_attached ? "disabled" : ""}>Insert Runtime Installers…</button>
         <button class="btn btn-secondary" data-action="guest-depot-insert" ${service.unclassic_disk_attached ? "disabled" : ""}>Insert Depot…</button>
         </div>`}

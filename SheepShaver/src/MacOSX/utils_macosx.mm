@@ -19,10 +19,12 @@
  */
 
 #include <Cocoa/Cocoa.h>
+#include <dlfcn.h>
 #include <objc/runtime.h>
 #include "sysdeps.h"
 #include "my_sdl.h"
 #include "utils_macosx.h"
+#include "dock_icons_data.h"
 
 #if SDL_VERSION_ATLEAST(2, 0, 0) && !SDL_VERSION_ATLEAST(3, 0, 0)
 #include <SDL_syswm.h>
@@ -227,6 +229,237 @@ void set_menu_bar_visible_osx(bool visible)
 	[NSMenu setMenuBarVisible:(visible ? YES : NO)];
 }
 
+namespace {
+
+enum SSDockOsFamily {
+	SSDockOsClassic = 0,
+	SSDockOs7,
+	SSDockOs8,
+	SSDockOs9,
+	SSDockOs93,
+};
+
+typedef CFTypeRef (*SSLSGetCurrentApplicationASN_fn)(void);
+typedef OSStatus (*SSLSSetApplicationInformationItem_fn)(int, CFTypeRef, CFStringRef, CFTypeRef, CFDictionaryRef *);
+
+static NSString *g_lastDockDisplayName = nil;
+static NSInteger g_lastDockIconFamily = -1;
+static BOOL g_dockOsLockedTo93 = NO;
+static NSMutableDictionary<NSNumber *, NSImage *> *g_dockIconCache = nil;
+
+static BOOL ssDockPresentationAllowed(void) {
+	const char *hide = getenv("NS_SDL_HIDE_WINDOW");
+	if (hide && strcmp(hide, "1") == 0) {
+		return NO;
+	}
+	const char *driver = getenv("SDL_VIDEODRIVER");
+	if (driver && (strcmp(driver, "dummy") == 0 || strcmp(driver, "offscreen") == 0)) {
+		return NO;
+	}
+	return YES;
+}
+
+static SSDockOsFamily ssParseDockOsFamily(NSString *raw) {
+	if (!raw) {
+		return SSDockOsClassic;
+	}
+	NSString *trimmed = [raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+	if ([trimmed length] == 0) {
+		return SSDockOsClassic;
+	}
+	NSString *lower = [trimmed lowercaseString];
+	const char *s = [lower UTF8String];
+	if (!s) {
+		return SSDockOsClassic;
+	}
+
+	// Scan for first major.minor sequence (e.g. "9.2.2", "9.3", "8.6", "7.5.5").
+	for (const char *p = s; *p; ++p) {
+		if (*p >= '7' && *p <= '9' && p[1] == '.' && p[2] >= '0' && p[2] <= '9') {
+			const int major = *p - '0';
+			const int minor = p[2] - '0';
+			if (major == 9) {
+				return (minor >= 3) ? SSDockOs93 : SSDockOs9;
+			}
+			return (major == 8) ? SSDockOs8 : SSDockOs7;
+		}
+	}
+
+	if ([lower containsString:@"newworld"] || [lower containsString:@"os 9"] || [lower isEqualToString:@"9"]) {
+		return SSDockOs9;
+	}
+	if ([lower containsString:@"oldworld"] || [lower containsString:@"os 8"] || [lower isEqualToString:@"8"]) {
+		return SSDockOs8;
+	}
+	if ([lower containsString:@"system 7"] || [lower containsString:@"os 7"] || [lower isEqualToString:@"7"]) {
+		return SSDockOs7;
+	}
+	return SSDockOsClassic;
+}
+
+static NSImage *ssLoadDockIcon(SSDockOsFamily family) {
+	if (!g_dockIconCache) {
+		g_dockIconCache = [[NSMutableDictionary alloc] init];
+	}
+	NSNumber *key = [NSNumber numberWithInt:(int)family];
+	NSImage *cached = [g_dockIconCache objectForKey:key];
+	if (cached) {
+		return cached;
+	}
+
+	// Embedded Base64 WebP payloads (decoded natively by NSImage on macOS 11+)
+	// keep bare dev builds and packaged .app bundles identical with zero
+	// runtime asset-path coupling (generated from SheepStation/assets/dock-icons/).
+	const char *b64 = kSSDockIconBootWebpB64;
+	switch (family) {
+		case SSDockOs7:
+			b64 = kSSDockIconSystem7WebpB64;
+			break;
+		case SSDockOs8:
+			b64 = kSSDockIconMacOs8WebpB64;
+			break;
+		case SSDockOs9:
+			b64 = kSSDockIconMacOs9WebpB64;
+			break;
+		case SSDockOs93:
+			b64 = kSSDockIconOs93WebpB64;
+			break;
+		case SSDockOsClassic:
+		default:
+			break;
+	}
+
+	NSString *b64Str = [NSString stringWithUTF8String:b64];
+	NSData *data = b64Str
+	    ? [[[NSData alloc] initWithBase64EncodedString:b64Str
+	                                           options:NSDataBase64DecodingIgnoreUnknownCharacters] autorelease]
+	    : nil;
+	NSImage *img = data ? [[[NSImage alloc] initWithData:data] autorelease] : nil;
+	if (img) {
+		[img setSize:NSMakeSize(256.0, 256.0)];
+		[g_dockIconCache setObject:img forKey:key];
+	}
+	return img;
+}
+
+static void ssApplyDockDisplayNameOnMain(NSString *name) {
+	if (!name || [name length] == 0) {
+		return;
+	}
+	if (g_lastDockDisplayName && [g_lastDockDisplayName isEqualToString:name]) {
+		return;
+	}
+	// Resolve LaunchServices runtime display-name SPI via dlsym so there is no
+	// private header/link dependency and a missing symbol degrades cleanly.
+	static BOOL resolved = NO;
+	static SSLSGetCurrentApplicationASN_fn getASN = NULL;
+	static SSLSSetApplicationInformationItem_fn setItem = NULL;
+	static CFStringRef *displayNameKeyPtr = NULL;
+	if (!resolved) {
+		resolved = YES;
+		void *ls = dlopen(
+		    "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/LaunchServices",
+		    RTLD_LAZY);
+		if (ls) {
+			getASN = (SSLSGetCurrentApplicationASN_fn)dlsym(ls, "_LSGetCurrentApplicationASN");
+			setItem = (SSLSSetApplicationInformationItem_fn)dlsym(ls, "_LSSetApplicationInformationItem");
+			displayNameKeyPtr = (CFStringRef *)dlsym(ls, "_kLSDisplayNameKey");
+		}
+	}
+	if (getASN && setItem && displayNameKeyPtr && *displayNameKeyPtr) {
+		CFTypeRef asn = getASN();
+		if (asn) {
+			setItem(-2 /* kLSDefaultSessionID */, asn, *displayNameKeyPtr, (CFStringRef)name, NULL);
+		}
+	}
+	[g_lastDockDisplayName release];
+	g_lastDockDisplayName = [name copy];
+}
+
+static void ssApplyDockIdentityOnMain(NSString *displayName, NSString *osVersion, BOOL fromGuestSysv) {
+	if (!ssDockPresentationAllowed()) {
+		return;
+	}
+	if (!NSApp) {
+		[NSApplication sharedApplication];
+	}
+	if (displayName && [displayName length] > 0) {
+		ssApplyDockDisplayNameOnMain(displayName);
+	}
+
+	if (osVersion != nil || g_lastDockIconFamily < 0) {
+		const SSDockOsFamily family = ssParseDockOsFamily(osVersion);
+
+		// SheepStation OS 9.3 runs over a 9.2.2 System file whose Gestalt sysv still
+		// reports 0x0922; never let guest [SYSV] downgrade a host-known OS 9.3 icon.
+		if (fromGuestSysv && g_dockOsLockedTo93 && family == SSDockOs9) {
+			return;
+		}
+		if (!fromGuestSysv && osVersion && [osVersion length] > 0) {
+			g_dockOsLockedTo93 = (family == SSDockOs93);
+		}
+
+		if (g_lastDockIconFamily != (NSInteger)family) {
+			NSImage *icon = ssLoadDockIcon(family);
+			if (icon) {
+				[NSApp setApplicationIconImage:icon];
+				g_lastDockIconFamily = (NSInteger)family;
+			}
+		}
+	}
+}
+
+} // namespace
+
+void ns_macosx_set_dock_identity(const char *display_name, const char *os_version)
+{
+	if (!ssDockPresentationAllowed()) {
+		return;
+	}
+	@autoreleasepool {
+		NSString *nameStr = (display_name && display_name[0])
+		    ? [[NSString stringWithUTF8String:display_name] copy]
+		    : nil;
+		NSString *osStr = (os_version && os_version[0])
+		    ? [[NSString stringWithUTF8String:os_version] copy]
+		    : nil;
+		if ([NSThread isMainThread]) {
+			ssApplyDockIdentityOnMain(nameStr, osStr, NO);
+			[nameStr release];
+			[osStr release];
+		} else {
+			dispatch_async(dispatch_get_main_queue(), ^{
+				@autoreleasepool {
+					ssApplyDockIdentityOnMain(nameStr, osStr, NO);
+				}
+				[nameStr release];
+				[osStr release];
+			});
+		}
+	}
+}
+
+void ns_macosx_notify_guest_os_version(int major, int minor, int patch)
+{
+	if (!ssDockPresentationAllowed() || major < 7 || major > 9) {
+		return;
+	}
+	@autoreleasepool {
+		NSString *osStr = [[NSString stringWithFormat:@"%d.%d.%d", major, minor, patch] copy];
+		if ([NSThread isMainThread]) {
+			ssApplyDockIdentityOnMain(nil, osStr, YES);
+			[osStr release];
+		} else {
+			dispatch_async(dispatch_get_main_queue(), ^{
+				@autoreleasepool {
+					ssApplyDockIdentityOnMain(nil, osStr, YES);
+				}
+				[osStr release];
+			});
+		}
+	}
+}
+
 #if SDL_VERSION_ATLEAST(3, 0, 0)
 
 static NSString *const SSToolbarIdentifier = @"SheepStationMachineToolbar";
@@ -371,7 +604,13 @@ static void ssUpdateSeamlessStatusBar(NSWindow *window, BOOL visible, NSString *
 		_canRestart = YES;
 		_cpuPct = -1;
 		_vmId = [@"" retain];
-		_macName = [@"SheepStation Machine" retain];
+		const char *envDockName = getenv("NS_DOCK_NAME");
+		if (envDockName && envDockName[0]) {
+			NSString *initialName = [NSString stringWithUTF8String:envDockName];
+			_macName = [(initialName && [initialName length] > 0) ? initialName : @"SheepStation Machine" copy];
+		} else {
+			_macName = [@"SheepStation Machine" retain];
+		}
 		_resolutionLabel = [@"Display" retain];
 		_preFullscreenContentSize = NSZeroSize;
 		_toolbarTraceSnapshots = 0;
@@ -730,6 +969,7 @@ static void ssUpdateSeamlessStatusBar(NSWindow *window, BOOL visible, NSString *
 
 - (void)install {
 	[NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+	ns_macosx_set_dock_identity(getenv("NS_DOCK_NAME"), getenv("NS_DOCK_OS"));
 	[self buildMainMenu];
 	[self buildToolbarMenusAndControls];
 
@@ -1038,7 +1278,7 @@ static void ssUpdateSeamlessStatusBar(NSWindow *window, BOOL visible, NSString *
 	// readiness. Missing initial state stays disabled; insertion rechecks in Rust.
 	BOOL enabled = ssJsonBool(dict, @"guest_tools_enabled", NO);
 	NSString *label = ssJsonBool(dict, @"guest_tools_update_available", NO)
-	    ? @"Insert Guest Tools (Update Available)" : @"Insert Guest Tools";
+	    ? @"Insert SheepStation Disc (Update Available)" : @"Insert SheepStation Disc";
 	NSString *reason = ssJsonString(dict, @"guest_tools_reason");
 	NSMenuItem *item = [self makeActionItem:label actionId:@"devices.optical.guesttools" enabled:enabled];
 	if ([reason length] > 0) [item setToolTip:reason];
@@ -1218,6 +1458,12 @@ static void ssUpdateSeamlessStatusBar(NSWindow *window, BOOL visible, NSString *
 	if (nextName && [nextName length] > 0) {
 		[_macName release];
 		_macName = [nextName copy];
+	}
+	NSString *nextOsVersion = ssJsonString(dict, @"os_version");
+	if ((nextName && [nextName length] > 0) || (nextOsVersion && [nextOsVersion length] > 0)) {
+		ns_macosx_set_dock_identity(
+		    (nextName && [nextName length] > 0) ? [nextName UTF8String] : NULL,
+		    (nextOsVersion && [nextOsVersion length] > 0) ? [nextOsVersion UTF8String] : NULL);
 	}
 	NSString *nextResLabel = ssJsonString(dict, @"resolution_label");
 	if (nextResLabel && [nextResLabel length] > 0) {

@@ -1,7 +1,7 @@
 {
   "schema": "sheepstation-guest-tools/1",
   "disc_version": 1,
-  "volume_name": "SheepStation Guest Tools",
+  "volume_name": "SheepStation",
   "components": [
     {
       "id": "sample-component",

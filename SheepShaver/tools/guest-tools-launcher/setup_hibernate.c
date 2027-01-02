@@ -71,6 +71,14 @@ static int run_extension(void)
 
     gt_init_toolbox();
 
+    if (!gt_boot_volume_is_writable()) {
+        gt_alert(kAlertStopAlert,
+                 "\pStartup disk is read-only.",
+                 "\pCannot install \"SheepStation Hibernate\" while started from a locked disc. "
+                 "Start up from your Mac OS 9.2.2 hard disk first.");
+        return 1;
+    }
+
     if (!emulator_supports_hibernate()) {
         gt_alert(kAlertStopAlert,
                  "\pHibernate extension is not supported here.",

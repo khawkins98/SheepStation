@@ -619,12 +619,236 @@ std::string ca_http_response(const std::string &head, const std::string &ca_der,
     if (path == "/" || path == "/index.html") {
         served = "index";
         // The guided install page (sheepssl_guide.h), tailored to the User-Agent.
-        return reply("200 OK", "text/html", guide_page(head));
+        return reply("200 OK", "text/html", guide_page(head, ca_der));
     }
     served = "not-found";
     return reply("404 Not Found", "text/html",
                  "<HTML><BODY><P>Not found. The certificate is at <A HREF=\"" SHEEPSSL_CA_PATH
                  "\">" SHEEPSSL_CA_PATH "</A>.</P></BODY></HTML>\r\n");
+}
+
+namespace {
+
+uint32_t rotl32(uint32_t x, unsigned n) { return (x << n) | (x >> (32u - n)); }
+
+uint32_t read_be32(const unsigned char *p)
+{
+    return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | uint32_t(p[3]);
+}
+
+uint32_t read_le32(const unsigned char *p)
+{
+    return uint32_t(p[0]) | (uint32_t(p[1]) << 8) | (uint32_t(p[2]) << 16) | (uint32_t(p[3]) << 24);
+}
+
+// Clean-room FIPS 180-4 / RFC 3174 SHA-1.
+void sha1_raw(const unsigned char *data, size_t len, unsigned char out[20])
+{
+    uint32_t h[5] = {0x67452301u, 0xEFCDAB89u, 0x98BADCFEu, 0x10325476u, 0xC3D2E1F0u};
+    std::vector<unsigned char> msg;
+    msg.reserve(((len + 8u) / 64u + 1u) * 64u);
+    if (len > 0) msg.insert(msg.end(), data, data + len);
+    msg.push_back(0x80u);
+    while ((msg.size() % 64u) != 56u) msg.push_back(0x00u);
+    const uint64_t bit_len = uint64_t(len) * 8ULL;
+    for (int shift = 56; shift >= 0; shift -= 8)
+        msg.push_back(static_cast<unsigned char>((bit_len >> shift) & 0xffu));
+
+    for (size_t off = 0; off < msg.size(); off += 64u) {
+        uint32_t w[80];
+        for (unsigned t = 0; t < 16u; ++t) w[t] = read_be32(&msg[off + t * 4u]);
+        for (unsigned t = 16; t < 80u; ++t) w[t] = rotl32(w[t - 3] ^ w[t - 8] ^ w[t - 14] ^ w[t - 16], 1);
+
+        uint32_t a = h[0], b = h[1], c = h[2], d = h[3], e = h[4];
+        for (unsigned t = 0; t < 80u; ++t) {
+            uint32_t f = 0, k = 0;
+            if (t < 20u) {
+                f = (b & c) | ((~b) & d);
+                k = 0x5A827999u;
+            } else if (t < 40u) {
+                f = b ^ c ^ d;
+                k = 0x6ED9EBA1u;
+            } else if (t < 60u) {
+                f = (b & c) | (b & d) | (c & d);
+                k = 0x8F1BBCDCu;
+            } else {
+                f = b ^ c ^ d;
+                k = 0xCA62C1D6u;
+            }
+            const uint32_t temp = rotl32(a, 5) + f + e + k + w[t];
+            e = d;
+            d = c;
+            c = rotl32(b, 30);
+            b = a;
+            a = temp;
+        }
+        h[0] += a;
+        h[1] += b;
+        h[2] += c;
+        h[3] += d;
+        h[4] += e;
+    }
+
+    for (unsigned i = 0; i < 5u; ++i) {
+        out[i * 4u + 0u] = static_cast<unsigned char>((h[i] >> 24) & 0xffu);
+        out[i * 4u + 1u] = static_cast<unsigned char>((h[i] >> 16) & 0xffu);
+        out[i * 4u + 2u] = static_cast<unsigned char>((h[i] >> 8) & 0xffu);
+        out[i * 4u + 3u] = static_cast<unsigned char>(h[i] & 0xffu);
+    }
+}
+
+// Clean-room RFC 1321 MD5.
+void md5_raw(const unsigned char *data, size_t len, unsigned char out[16])
+{
+    static const unsigned kShift[64] = {
+        7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22,
+        5,  9, 14, 20, 5,  9, 14, 20, 5,  9, 14, 20, 5,  9, 14, 20,
+        4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23,
+        6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21
+    };
+    static const uint32_t kTable[64] = {
+        0xd76aa478u, 0xe8c7b756u, 0x242070dbu, 0xc1bdceeeu,
+        0xf57c0fafu, 0x4787c62au, 0xa8304613u, 0xfd469501u,
+        0x698098d8u, 0x8b44f7afu, 0xffff5bb1u, 0x895cd7beu,
+        0x6b901122u, 0xfd987193u, 0xa679438eu, 0x49b40821u,
+        0xf61e2562u, 0xc040b340u, 0x265e5a51u, 0xe9b6c7aau,
+        0xd62f105du, 0x02441453u, 0xd8a1e681u, 0xe7d3fbc8u,
+        0x21e1cde6u, 0xc33707d6u, 0xf4d50d87u, 0x455a14edu,
+        0xa9e3e905u, 0xfcefa3f8u, 0x676f02d9u, 0x8d2a4c8au,
+        0xfffa3942u, 0x8771f681u, 0x6d9d6122u, 0xfde5380cu,
+        0xa4beea44u, 0x4bdecfa9u, 0xf6bb4b60u, 0xbebfbc70u,
+        0x289b7ec6u, 0xeaa127fau, 0xd4ef3085u, 0x04881d05u,
+        0xd9d4d039u, 0xe6db99e5u, 0x1fa27cf8u, 0xc4ac5665u,
+        0xf4292244u, 0x432aff97u, 0xab9423a7u, 0xfc93a039u,
+        0x655b59c3u, 0x8f0ccc92u, 0xffeff47du, 0x85845dd1u,
+        0x6fa87e4fu, 0xfe2ce6e0u, 0xa3014314u, 0x4e0811a1u,
+        0xf7537e82u, 0xbd3af235u, 0x2ad7d2bbu, 0xeb86d391u
+    };
+
+    uint32_t s[4] = {0x67452301u, 0xEFCDAB89u, 0x98BADCFEu, 0x10325476u};
+    std::vector<unsigned char> msg;
+    msg.reserve(((len + 8u) / 64u + 1u) * 64u);
+    if (len > 0) msg.insert(msg.end(), data, data + len);
+    msg.push_back(0x80u);
+    while ((msg.size() % 64u) != 56u) msg.push_back(0x00u);
+    const uint64_t bit_len = uint64_t(len) * 8ULL;
+    for (unsigned shift = 0; shift < 64u; shift += 8u)
+        msg.push_back(static_cast<unsigned char>((bit_len >> shift) & 0xffu));
+
+    for (size_t off = 0; off < msg.size(); off += 64u) {
+        uint32_t m[16];
+        for (unsigned j = 0; j < 16u; ++j) m[j] = read_le32(&msg[off + j * 4u]);
+
+        uint32_t a = s[0], b = s[1], c = s[2], d = s[3];
+        for (unsigned i = 0; i < 64u; ++i) {
+            uint32_t f = 0;
+            unsigned g = 0;
+            if (i < 16u) {
+                f = (b & c) | ((~b) & d);
+                g = i;
+            } else if (i < 32u) {
+                f = (d & b) | ((~d) & c);
+                g = (5u * i + 1u) % 16u;
+            } else if (i < 48u) {
+                f = b ^ c ^ d;
+                g = (3u * i + 5u) % 16u;
+            } else {
+                f = c ^ (b | (~d));
+                g = (7u * i) % 16u;
+            }
+            const uint32_t sum = f + a + kTable[i] + m[g];
+            a = d;
+            d = c;
+            c = b;
+            b = b + rotl32(sum, kShift[i]);
+        }
+        s[0] += a;
+        s[1] += b;
+        s[2] += c;
+        s[3] += d;
+    }
+
+    for (unsigned i = 0; i < 4u; ++i) {
+        out[i * 4u + 0u] = static_cast<unsigned char>(s[i] & 0xffu);
+        out[i * 4u + 1u] = static_cast<unsigned char>((s[i] >> 8) & 0xffu);
+        out[i * 4u + 2u] = static_cast<unsigned char>((s[i] >> 16) & 0xffu);
+        out[i * 4u + 3u] = static_cast<unsigned char>((s[i] >> 24) & 0xffu);
+    }
+}
+
+std::string format_colon_hex(const unsigned char *bytes, size_t len)
+{
+    static const char kHex[] = "0123456789ABCDEF";
+    std::string out;
+    if (len == 0) return out;
+    out.reserve(len * 3u - 1u);
+    for (size_t i = 0; i < len; ++i) {
+        if (i > 0) out.push_back(':');
+        out.push_back(kHex[(bytes[i] >> 4) & 0x0fu]);
+        out.push_back(kHex[bytes[i] & 0x0fu]);
+    }
+    return out;
+}
+
+bool parse_der_tlv(const unsigned char *buf, size_t len, size_t off,
+                   uint8_t &tag, size_t &hdr_len, size_t &val_len)
+{
+    if (!buf || off >= len) return false;
+    tag = buf[off];
+    if ((tag & 0x1fu) == 0x1fu) return false; // high-tag-number form not expected in X.509 Certificate/TBS
+    if (off + 1u >= len) return false;
+    const uint8_t l0 = buf[off + 1u];
+    if (l0 < 0x80u) {
+        hdr_len = 2u;
+        val_len = l0;
+    } else if (l0 == 0x80u) {
+        return false; // indefinite length is forbidden in DER
+    } else {
+        const size_t n = l0 & 0x7fu;
+        if (n == 0 || n > 4u || off + 2u + n > len) return false;
+        if (buf[off + 2u] == 0u) return false; // non-canonical leading zero in DER length
+        size_t v = 0;
+        for (size_t i = 0; i < n; ++i) {
+            if (v > (size_t(-1) >> 8)) return false;
+            v = (v << 8) | buf[off + 2u + i];
+        }
+        if (v < 0x80u) return false; // long form used for short length (non-DER)
+        hdr_len = 2u + n;
+        val_len = v;
+    }
+    if (val_len > len - off - hdr_len) return false;
+    return true;
+}
+
+} // namespace
+
+bool ca_fingerprints(const std::string &ca_der, std::string &sha1_tbs, std::string &md5_der)
+{
+    sha1_tbs.clear();
+    md5_der.clear();
+    const size_t n = ca_der.size();
+    if (n < 4u) return false;
+    const unsigned char *buf = reinterpret_cast<const unsigned char *>(ca_der.data());
+
+    uint8_t outer_tag = 0;
+    size_t outer_hdr = 0, outer_val = 0;
+    if (!parse_der_tlv(buf, n, 0u, outer_tag, outer_hdr, outer_val)) return false;
+    if (outer_tag != 0x30u || outer_hdr + outer_val != n) return false;
+
+    uint8_t tbs_tag = 0;
+    size_t tbs_hdr = 0, tbs_val = 0;
+    if (!parse_der_tlv(buf, n, outer_hdr, tbs_tag, tbs_hdr, tbs_val)) return false;
+    if (tbs_tag != 0x30u || tbs_val == 0u) return false;
+    const size_t tbs_total = tbs_hdr + tbs_val;
+    if (tbs_total > outer_val) return false;
+
+    unsigned char sha1_digest[20];
+    unsigned char md5_digest[16];
+    sha1_raw(buf + outer_hdr, tbs_total, sha1_digest);
+    md5_raw(buf, n, md5_digest);
+    sha1_tbs = format_colon_hex(sha1_digest, sizeof(sha1_digest));
+    md5_der = format_colon_hex(md5_digest, sizeof(md5_digest));
+    return true;
 }
 
 } // namespace sheepssl

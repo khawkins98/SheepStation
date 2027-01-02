@@ -68,8 +68,9 @@ export interface DeviceMenuView {
   workDiskOnTheMac: boolean;
   writableVolumesSupported: boolean;
   unclassicDiskAttached?: boolean;
+  transientDiscAttached?: boolean;
   /**
-   * "Insert Guest Tools" readiness from shared/guest-tools.ts (`guestToolsReadiness`), passed in
+   * "Insert SheepStation Disc" readiness from shared/guest-tools.ts (`guestToolsReadiness`), passed in
    * rather than imported, because that module imports this one. Absent means not checked yet:
    * the item shows, disabled.
    */
@@ -113,15 +114,23 @@ export function deviceMenuItems(
       // A folder of Mac files is a first-class input to staging -- the drop path always
       // took one -- but the file picker cannot select a folder, so it needs its own door.
       { label: "Insert Folder…", action: "insert-software-folder", enabled: usable },
-      // #3757: only while the Mac runs and the drive is empty; never attached for the next start.
+      // #3757 / #434: Coherent NewWorld uses ATAPI-first when slot 1 is free and
+      // transient read-only `.Disk` fallback when slot 1 is occupied.
       {
-        label: usable && view.guestTools?.updateAvailable
-          ? "Insert Guest Tools (Update Available)"
-          : "Insert Guest Tools",
+        label: view.guestTools?.enabled && view.guestTools?.updateAvailable
+          ? "Insert SheepStation Disc (Update Available)"
+          : "Insert SheepStation Disc",
         action: "insert-guest-tools",
-        enabled: usable && Boolean(view.guestTools?.enabled),
-        ...(usable && view.guestTools?.reason ? { hint: view.guestTools.reason } : {}),
+        enabled: Boolean(view.guestTools?.enabled),
+        ...(view.guestTools?.reason ? { hint: view.guestTools.reason } : {}),
       },
+      ...(view.transientDiscAttached
+        ? [{
+            label: "Detach SheepStation Disc",
+            action: "detach-transient-sheepstation-disc",
+            enabled: true,
+          }]
+        : []),
       {
         label: "Eject Disc",
         action: "eject-runtime-optical",

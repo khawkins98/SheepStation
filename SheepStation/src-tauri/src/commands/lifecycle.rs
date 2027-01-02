@@ -755,12 +755,15 @@ pub(crate) fn update_vm_setting_for_state(
             } else {
                 Some(vm::lock_storage(id)?)
             };
-            let os_version = vm::get_profile(id).ok().and_then(|p| p.os_version);
+            let profile = vm::get_profile(id);
             vm::rename_profile(id, trimmed)?;
-            let live_title = if let Some(os) = os_version.as_deref() {
-                format!("{} — {}", os, trimmed)
-            } else {
-                trimmed.to_string()
+            let live_title = match profile {
+                Ok(p) => crate::supervisor::vm_window_title_for_profile(
+                    &p,
+                    &vm::vm_dir_for(id),
+                    Some(trimmed),
+                ),
+                Err(_) => trimmed.to_string(),
             };
             (is_running, live_title)
         };
@@ -1870,8 +1873,40 @@ pub fn get_shutdown_watch(
 pub fn request_guest_restart(
     id: String,
     state: State<AppState>,
+    app: tauri::AppHandle,
 ) -> Result<u64, crate::error::CommandError> {
-    let result: Result<_, String> = (|| request_guest_restart_for_state(&id, &state))();
+    let had_transient = state
+        .running
+        .lock()
+        .ok()
+        .and_then(|running| {
+            let rv = running.get(&id)?;
+            if rv.os93_companion.is_some() {
+                return Some(false);
+            }
+            let profile = vm::get_profile(&id).ok()?;
+            Some(
+                rv.transient_disk_attached()
+                    .is_some_and(|p| is_transient_sheepstation_disk_path(&p, &profile)),
+            )
+        })
+        .unwrap_or(false);
+    let result = request_guest_restart_for_state(&id, &state);
+    if result.is_ok() && had_transient {
+        let still_attached = state
+            .running
+            .lock()
+            .ok()
+            .and_then(|running| running.get(&id).and_then(|rv| rv.transient_disk_attached()));
+        let _ = app.emit(
+            "transient-disk-changed",
+            serde_json::json!({
+                "id": id,
+                "attached": still_attached.is_some(),
+                "path": still_attached,
+            }),
+        );
+    }
     result.map_err(crate::error::CommandError::from)
 }
 
@@ -1884,11 +1919,37 @@ pub(crate) fn request_guest_restart_for_state(id: &str, state: &AppState) -> Res
     if was_sleeping {
         let _ = perform_vm_sleep(None, state, id, false, "restart", false);
     }
+    let should_detach_transient = {
+        let running = state.running.lock().map_err(|e| e.to_string())?;
+        let vm = running.get(id).ok_or("That Mac is not running")?;
+        let profile = vm::get_profile(id)?;
+        let architecture = system_architecture::effective(&profile);
+        guest_restart_refusal(vm.managed_by_sheep, architecture)?;
+        vm.os93_companion.is_none()
+            && vm
+                .transient_disk_attached()
+                .is_some_and(|path| is_transient_sheepstation_disk_path(&path, &profile))
+    };
+    if should_detach_transient {
+        // Planned-Restart detach: DiskResetGuestDriverState clears guest driver state across
+        // same-PID Restart without detaching host .Disk descriptors. Refuse Restart on fBsyErr
+        // (-47) rather than force-ejecting or orphaning the descriptor.
+        let _ = detach_transient_disk_path_for_state(id, state)?;
+    }
     let mut running = state.running.lock().map_err(|e| e.to_string())?;
     let vm = running.get_mut(id).ok_or("That Mac is not running")?;
     let profile = vm::get_profile(id)?;
     let architecture = system_architecture::effective(&profile);
     guest_restart_refusal(vm.managed_by_sheep, architecture)?;
+    if vm.os93_companion.is_none()
+        && vm
+            .transient_disk_attached()
+            .is_some_and(|path| is_transient_sheepstation_disk_path(&path, &profile))
+    {
+        return Err(
+            "Detach the SheepStation Disc before restarting this Mac.".into(),
+        );
+    }
     // Return the identity from this same supervised entry. The frontend must fence it before its
     // next status poll; relying on a separate launch-times poll would leave a stale-reply gap.
     let run_id = vm.run_id.load(Ordering::Acquire);

@@ -213,6 +213,22 @@ int main(void) {
 
 
 class GuestToolsHostGuardTest(unittest.TestCase):
+    def test_source_files_invoke_boot_volume_writable_guard(self):
+        for rel in (
+            "install_certificate.c",
+            "setup_hibernate.c",
+            "setup_pointer.c",
+            "setup_webcam.c",
+            "setup_printer.c",
+            "setup_agent.c",
+            "sheepstation_settings.c",
+            "get_classic_software.c",
+            "setup_guest_tools.c",
+        ):
+            text = (LAUNCHER / rel).read_text(encoding="utf-8")
+            self.assertIn("gt_boot_volume_is_writable()", text,
+                          f"{rel} missing gt_boot_volume_is_writable() guard")
+
     def test_source_files_invoke_host_guard_before_0xfe67_and_0xfe7f(self):
         for rel, sym in (
             ("sheepstation_settings.c", "gt_host_present()"),
@@ -558,6 +574,29 @@ typedef int16_t ScriptCode;
 #include "gt_host_guard.h"
 #include "setup_guest_tools.c"
 
+static OSErr g_mock_publish_err = 0;
+static unsigned g_mock_publish_calls = 0;
+static unsigned g_mock_emit_calls = 0;
+static unsigned g_mock_alert_calls = 0;
+static OSErr g_mock_alert_err = 0;
+
+static OSErr mock_publish(long disc_version, const char *tools_digest, const char *display_sig) {
+    (void)disc_version; (void)tools_digest; (void)display_sig;
+    ++g_mock_publish_calls;
+    return g_mock_publish_err;
+}
+
+static Boolean mock_emit(unsigned long disc_version, Boolean cert, Boolean tz) {
+    (void)disc_version; (void)cert; (void)tz;
+    ++g_mock_emit_calls;
+    return true;
+}
+
+static void mock_alert(OSErr err) {
+    ++g_mock_alert_calls;
+    g_mock_alert_err = err;
+}
+
 int main(void) {
     char buf[512];
     WizardManifest m;
@@ -571,6 +610,7 @@ int main(void) {
     assert(m.disc_version == 11);
     assert(strcmp(m.tools_digest, "0123456789abcdef") == 0);
     assert(m.count == 1);
+    free_wizard_manifest(&m);
 
     snprintf(buf, sizeof buf,
         "SHEEPSTATION-WIZARD/1\rDISC_VERSION=10\r"
@@ -578,6 +618,66 @@ int main(void) {
     assert(parse_wizard_index(buf, strlen(buf), &m));
     assert(m.disc_version == 10);
     assert(m.tools_digest[0] == '\0');
+    free_wizard_manifest(&m);
+
+    /* 1b. Dynamic wizard list > 16 items (25 items and cap 256; 257 rejected) */
+    {
+        size_t cap = 64 * 1024;
+        char *big = (char *)malloc(cap);
+        assert(big != NULL);
+        size_t off = (size_t)snprintf(big, cap, "SHEEPSTATION-WIZARD/1\rDISC_VERSION=21\r");
+        for (int i = 0; i < 25; i++) {
+            off += (size_t)snprintf(big + off, cap - off,
+                "ITEM|%d|%d|run|%s-%d|Tool %d|Folder %d|Entry %d|%s|Summary %d\r",
+                10 + i, i % 2,
+                (i == 24) ? "os93-upgrade" : "tool", i, i, i, i,
+                (i == 23) ? "enhanced" : "-", i);
+        }
+        assert(parse_wizard_index(big, off, &m));
+        assert(m.count == 25);
+        filter_manifest_for_capability(&m, true);
+        assert(m.count == 25);
+        filter_manifest_for_capability(&m, false);
+        assert(m.count == 23);
+        free_wizard_manifest(&m);
+
+        off = (size_t)snprintf(big, cap, "SHEEPSTATION-WIZARD/1\rDISC_VERSION=21\r");
+        for (int i = 0; i < 256; i++) {
+            off += (size_t)snprintf(big + off, cap - off,
+                "ITEM|%d|0|run|t-%d|T%d|F%d|E%d|-|S\r", 1 + i, i, i, i, i);
+        }
+        assert(parse_wizard_index(big, off, &m));
+        assert(m.count == 256);
+        free_wizard_manifest(&m);
+
+        off = (size_t)snprintf(big, cap, "SHEEPSTATION-WIZARD/1\rDISC_VERSION=21\r");
+        for (int i = 0; i < 257; i++) {
+            off += (size_t)snprintf(big + off, cap - off,
+                "ITEM|%d|0|run|t-%d|T%d|F%d|E%d|-|S\r", 1 + i, i, i, i, i);
+        }
+        assert(!parse_wizard_index(big, off, &m));
+        assert(m.items == NULL && m.count == 0);
+        free(big);
+    }
+
+    /* 1c. commit_tools_receipt_and_notify suppresses host emit on receipt failure */
+    {
+        WizardManifest cm = {0};
+        ToolsCommitOps ops = {mock_publish, mock_emit, mock_alert};
+        cm.disc_version = 21;
+        strcpy(cm.tools_digest, "abcdef01");
+
+        g_mock_publish_calls = g_mock_emit_calls = g_mock_alert_calls = 0;
+        g_mock_publish_err = -44; /* wPrErr */
+        assert(!commit_tools_receipt_and_notify(&cm, "1024x768@32#1", true, true, false, false, &ops));
+        assert(g_mock_publish_calls == 1 && g_mock_alert_calls == 1 && g_mock_alert_err == -44);
+        assert(g_mock_emit_calls == 0);
+
+        g_mock_publish_calls = g_mock_emit_calls = g_mock_alert_calls = 0;
+        g_mock_publish_err = 0;
+        assert(commit_tools_receipt_and_notify(&cm, "1024x768@32#1", true, true, false, false, &ops));
+        assert(g_mock_publish_calls == 1 && g_mock_alert_calls == 0 && g_mock_emit_calls == 1);
+    }
 
     /* 2. Receipt format + parse + upgrade detection */
     m.disc_version = 11;
@@ -674,6 +774,7 @@ int main(void) {
 
         program = f"""
 #include <assert.h>
+#include <stdbool.h>
 #include <stdint.h>
 typedef uint32_t UInt32;
 
@@ -707,6 +808,149 @@ int main(void) {{
             subprocess.run(["cc", "-std=c11", "-Wall", "-Wextra", "-Werror",
                             "-o", str(binary), str(source)], check=True, timeout=60)
             subprocess.run([str(binary)], check=True, timeout=10)
+
+    def test_gt_boot_volume_is_writable_and_settings_queries(self):
+        common_text = (LAUNCHER / "guest_tools_common.h").read_text(encoding="utf-8")
+        writable_fn = re.search(
+            r"static inline Boolean gt_boot_volume_is_writable\(void\)\n\{.*?\n\}",
+            common_text, re.S,
+        )
+        self.assertIsNotNone(writable_fn, "missing gt_boot_volume_is_writable")
+
+        program = f"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+typedef uint8_t UInt8;
+typedef uint16_t UInt16;
+typedef uint32_t UInt32;
+typedef int16_t OSErr;
+typedef unsigned char Boolean;
+typedef unsigned char *StringPtr;
+typedef unsigned char Str255[256];
+typedef struct {{
+    struct {{
+        StringPtr ioNamePtr;
+        short ioVRefNum;
+        short ioVolIndex;
+        uint16_t ioVAtrb;
+    }} volumeParam;
+}} HParamBlockRec;
+enum {{ noErr = 0, nsvErr = -35, kSystemFolderType = 0x6d616373 }};
+
+static OSErr g_ff_err = 0;
+static short g_ff_vref = -1;
+static OSErr g_vinfo_err = 0;
+static uint16_t g_vatrb = 0;
+static UInt32 g_sig1 = 0;
+static UInt32 g_sig2 = 0;
+static UInt32 g_mock_status_d0 = 0;
+static UInt32 g_mock_cap_d0 = 0;
+static unsigned g_query_calls = 0;
+
+static OSErr FindFolder(short vRefNum, uint32_t folderType, Boolean createFolder,
+                        short *foundVRefNum, long *foundDirID) {{
+    assert(vRefNum == -32768);
+    assert(folderType == kSystemFolderType);
+    assert(createFolder == 0);
+    *foundVRefNum = g_ff_vref;
+    *foundDirID = 2;
+    return g_ff_err;
+}}
+
+static OSErr PBHGetVInfoSync(HParamBlockRec *pb) {{
+    assert(pb->volumeParam.ioVolIndex == 0);
+    assert(pb->volumeParam.ioNamePtr == NULL);
+    assert(pb->volumeParam.ioVRefNum == g_ff_vref);
+    if (g_vinfo_err != 0) return g_vinfo_err;
+    pb->volumeParam.ioVAtrb = g_vatrb;
+    return noErr;
+}}
+
+static UInt32 test_read_lowmem32(UInt32 addr) {{
+    if (addr == 0x2860u) return g_sig1;
+    if (addr == 0x2864u) return g_sig2;
+    return 0u;
+}}
+#define GT_READ_LOWMEM32(addr) test_read_lowmem32((UInt32)(addr))
+#define GUEST_TOOLS_COMMON_H 1
+#define GT_SETTINGS_QUERY_HOST_TEST 1
+#define GT_SETTINGS_QUERY_HAS_MOCK 1
+#include "gt_host_guard.h"
+
+static Boolean gt_query_settings_regs(const char *cmd, UInt32 out_regs[4]) {{
+    out_regs[0] = out_regs[1] = out_regs[2] = out_regs[3] = 0u;
+    if (!gt_host_present()) return 0;
+    ++g_query_calls;
+    if (strcmp(cmd, "[SHEEPSTATION-SETTINGS]status") == 0) {{
+        out_regs[0] = g_mock_status_d0;
+    }} else if (strcmp(cmd, "[SHEEPSTATION-SETTINGS]capability") == 0) {{
+        out_regs[0] = g_mock_cap_d0;
+    }}
+    return 1;
+}}
+
+#include "gt_settings_query.h"
+
+{writable_fn.group(0)}
+
+int main(void) {{
+    /* 1. gt_boot_volume_is_writable */
+    g_ff_err = 0; g_ff_vref = -2; g_vinfo_err = 0;
+    g_vatrb = 0x0000u; assert(gt_boot_volume_is_writable());
+    g_vatrb = 0x8000u; assert(!gt_boot_volume_is_writable()); /* software lock */
+    g_vatrb = 0x0080u; assert(!gt_boot_volume_is_writable()); /* hardware lock */
+    g_vatrb = 0x8080u; assert(!gt_boot_volume_is_writable());
+    g_vatrb = 0x0000u; g_vinfo_err = nsvErr; assert(!gt_boot_volume_is_writable());
+    g_vinfo_err = 0; g_ff_err = nsvErr; assert(!gt_boot_volume_is_writable());
+
+    /* 2. gt_settings_query without host signature */
+    g_sig1 = g_sig2 = 0u;
+    g_mock_status_d0 = 0x53010002u;
+    g_mock_cap_d0 = 0x53030001u;
+    assert(!gt_query_sheepssl_effective());
+    assert(!gt_query_machine_enhanced());
+    assert(g_query_calls == 0u);
+
+    /* 3. gt_settings_query with host signature */
+    g_sig1 = 0x53485354u;
+    g_sig2 = 0x42616168u;
+    g_mock_status_d0 = 0x53010000u;
+    assert(!gt_query_sheepssl_effective());
+    g_mock_status_d0 = 0x53010002u;
+    assert(gt_query_sheepssl_effective());
+
+    g_mock_cap_d0 = 0u; /* NS_GS_RESULT_REJECTED */
+    assert(!gt_query_machine_enhanced());
+    g_mock_cap_d0 = 0x53030000u; /* Faithful */
+    assert(!gt_query_machine_enhanced());
+    g_mock_cap_d0 = 0x53030001u; /* Enhanced */
+    assert(gt_query_machine_enhanced());
+    assert(g_query_calls == 5u);
+
+    printf("PASS gt_boot_volume_is_writable_and_settings_queries\\n");
+    return 0;
+}}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            tdir = Path(tmp)
+            (tdir / "Multiverse.h").write_text("", encoding="utf-8")
+            src = tdir / "writable_and_query.c"
+            out = tdir / "writable_and_query"
+            src.write_text(program, encoding="utf-8")
+            comp = subprocess.run(
+                ["cc", "-std=c11", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
+                 "-I", str(tdir), "-I", str(LAUNCHER),
+                 str(src), "-o", str(out)],
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(comp.returncode, 0, comp.stdout + comp.stderr)
+            run = subprocess.run([str(out)], capture_output=True, text=True, timeout=10)
+            self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+            self.assertIn("PASS gt_boot_volume_is_writable_and_settings_queries", run.stdout)
 
 
 if __name__ == "__main__":

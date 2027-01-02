@@ -698,6 +698,7 @@ class BundleCoversLauncher(unittest.TestCase):
         allowed_static_assets = {
             "SheepShaver/tools/ether-ndrv/ethernet-pci.pef",
             "SheepShaver/tools/sheeplib/catalog-seed.json",
+            "SheepShaver/tools/guest-tools/sheepstation-apps-disc.lock.json",
         }
         self.assertEqual(invoked - allowed_static_assets, set(), invoked)
 

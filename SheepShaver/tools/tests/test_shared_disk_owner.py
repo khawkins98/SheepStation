@@ -297,6 +297,11 @@ int main() {
  assert(!CheckClassicDiskForSave(st,"hle_disk_1",&save_error));
  assert(save_error.find("hle_disk_1")!=std::string::npos);
  save_error.clear();
+ st.read_only=true;
+ assert(!CheckClassicDiskForSave(st,"hle_disk_0",&save_error));
+ assert(save_error.find("hle_disk_0")!=std::string::npos);
+ st.read_only=false;
+ save_error.clear();
  unresolved=WORK+dsDiskInPlace;
  assert(DiskVolumeStateAt(0,&st)&&!st.disk_in_place);
  assert(!CheckClassicDiskForSave(st,"hle_disk_0",&save_error));

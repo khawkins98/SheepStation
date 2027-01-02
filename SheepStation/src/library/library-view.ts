@@ -1,4 +1,4 @@
-import { OS93_EJECT_FALLBACK, os93SnapshotRestriction, usesOs93SetupCd, needsOs93RetryCd, canBeginOs93, OS93_STEPS, installedOsLabel } from "../shared/os93-setup.ts";
+import { OS93_EJECT_FALLBACK, os93SnapshotRestriction, usesOs93SetupCd, needsOs93RetryCd, canBeginOs93, OS93_STEPS, libraryRowOsSubtitle } from "../shared/os93-setup.ts";
 import { renderDisclosure } from "../shared/disclosure.ts";
 import { invoke } from "@tauri-apps/api/core";
 import { getPref, prefsLoadedFor } from "../settings/prefs-cache.ts";
@@ -34,7 +34,7 @@ import {
 } from "../shared/snapshots.ts";
 import { startBlockedAttributes } from "../shared/start-blocked.ts";
 import { machineTargetSummary, newWorldInstallPhase, opticalDeviceReadiness } from "../shared/vm-state.ts";
-import { workspaceIcon } from "../shared/workspace-icons.ts";
+import { osIconFamilyForVm, renderOsIcon } from "../shared/os-icons.ts";
 import { store } from "../state/app-store.ts";
 import { workDiskVolume, writableVolumesFor } from "./media-modals.ts";
 import { refreshUpgradeDiscStatus } from "./upgrade-wizard.ts";
@@ -70,9 +70,9 @@ export function renderVmRow(vm: VmProfile): string {
   const hasSuspended = !isRunning && hasSuspendedSession(store.snapshotsByVm.get(vm.id));
   const isSelected = vm.id === store.selectedVmId;
   const screenshotSrc = store.vmScreenshots.get(vm.id);
-  const detected = escapeHtml(installedOsLabel(vm, store.upgradeDiscStatusByVm.get(vm.id)));
-  const targetLabel = detected || machineTargetSummary(vm);
   const upgradeStatus = store.upgradeDiscStatusByVm.get(vm.id);
+  const detected = escapeHtml(libraryRowOsSubtitle(vm, upgradeStatus));
+  const targetLabel = detected || machineTargetSummary(vm);
   const badges = [
     upgradeStatus?.alreadyUpgraded
       ? `<span class="vm-row__badge vm-row__badge--os93">OS ${escapeHtml(upgradeStatus.currentOsVersion)}</span>`
@@ -97,7 +97,7 @@ export function renderVmRow(vm: VmProfile): string {
       <div class="vm-row__thumb">
         ${screenshotSrc
           ? `<img src="${screenshotSrc}" alt="" class="vm-row__thumb-img" />`
-          : workspaceIcon("display")
+          : renderOsIcon(osIconFamilyForVm(vm, upgradeStatus), { className: "vm-row__os-icon", size: 36 })
         }
         ${isRunning ? '<span class="vm-row__live-dot"></span>' : ""}
       </div>
@@ -273,7 +273,9 @@ export function renderDetailPane(): string {
   }
   const snapshotBusyLabel = store.snapshotBusyByVm.get(vm.id) ?? null;
   const snapshotBusy = Boolean(snapshotBusyLabel);
-  const snapshotRestriction = os93SnapshotRestriction(vm);
+  const transientDiscAttached = running && store.transientDiscAttachedVmIds.has(vm.id);
+  const snapshotRestriction = os93SnapshotRestriction(vm)
+    ?? (transientDiscAttached ? "Detach SheepStation Disc before saving a snapshot or suspending this Mac." : null);
   const snapshotsHtml = renderSnapshotsSection({
     saveRestriction: snapshotRestriction,
     restoreRestriction: vm.os93_setup ? snapshotRestriction : null,
@@ -432,6 +434,7 @@ export function renderDetailPane(): string {
             ? `<button class="btn btn-secondary" data-action="eject-runtime-optical" data-id="${id}">Eject Disc</button>`
             : `<button class="btn btn-secondary" data-action="insert-runtime-optical" data-id="${id}">Insert Disc…</button>`)
           : ""}
+        ${transientDiscAttached ? `<button class="btn btn-secondary" data-action="detach-transient-sheepstation-disc" data-id="${id}">Detach SheepStation Disc</button>` : ""}
         ${canWorkDisk ? `<button class="btn btn-secondary" data-action="${workDiskVolume(vm.id) ? "open-work-disk-settings" : "work-disk-attach"}" data-id="${id}">Work Disk…</button>` : ""}
         <button class="btn btn-secondary" data-action="capture-sdl3-screenshot" data-id="${id}">Screenshot</button>
         ${opticalReady ? `<button class="btn btn-secondary" data-action="insert-software-folder" data-id="${id}">Insert Folder…</button>` : ""}

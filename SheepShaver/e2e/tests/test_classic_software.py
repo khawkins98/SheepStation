@@ -896,8 +896,8 @@ def test_resolve_launcher_auto_discovery_order(tmp_path, monkeypatch):
         classic._resolve_launcher()
 
     template = (
-        tmp_path / "SheepShaver" / "build" / "guest-tools" / "bundle"
-        / "sheepstation-guest-tools-template.img"
+        tmp_path / "SheepShaver" / "build" / "sheepstation-disc"
+        / "sheepstation-disc.img"
     )
     template.parent.mkdir(parents=True)
     template.write_bytes(b"template")

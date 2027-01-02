@@ -134,7 +134,7 @@
   padding:24px 26px;
 }
 .promo-art{margin:0;text-align:center}
-.promo-art img{display:block;width:100%;height:auto;transform:scale(1.06)}
+.promo-art img{display:block;width:min(100%,216px);height:auto;margin:0 auto}
 .promo-art figcaption{
   margin-top:6px;
   font:italic 11.5px/1.4 Georgia,'Times New Roman',serif;

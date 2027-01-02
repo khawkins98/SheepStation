@@ -1206,3 +1206,24 @@ def socket_path_from_log(text: str) -> Path | None:
     """Return the endpoint announced by this exact emulator run's boot log."""
     match = _LISTEN_RE.search(text)
     return Path(match.group("path")) if match else None
+
+
+def rpc_save_snapshot(
+    client: RpcClient, output_dir: Path | str, clock_policy_mode: int = 1
+) -> dict[str, Any]:
+    """Invoke ``METHOD_SAVE_SNAPSHOT`` (65) on a connected C2.0 RPC socket."""
+    encoded = os.fspath(output_dir).encode("utf-8")
+    frame = (
+        struct.pack("!2i", RPC_MESSAGE_START, METHOD_SAVE_SNAPSHOT)
+        + struct.pack("!2i", RPC_TYPE_STRING, len(encoded))
+        + encoded
+        + struct.pack("!2i", RPC_TYPE_INT32, int(clock_policy_mode))
+        + struct.pack("!i", RPC_MESSAGE_END)
+    )
+    prev_timeout = client._stream.gettimeout()
+    client._stream.settimeout(90.0)
+    try:
+        raw = client._invoke_string_frame(METHOD_SAVE_SNAPSHOT, frame)
+    finally:
+        client._stream.settimeout(prev_timeout)
+    return client._parse_json_object(METHOD_SAVE_SNAPSHOT, raw)

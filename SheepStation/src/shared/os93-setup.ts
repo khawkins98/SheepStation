@@ -79,3 +79,24 @@ export function installedOsLabel(vm: Pick<VmProfile, "os_version">, status?: Pic
   if (detected.startsWith("SheepStation OS ") && status.currentOsVersion === "9.2.2") return "Mac OS 9.2.2";
   return detected;
 }
+
+/**
+ * Format the Library row `.vm-row__meta` subtitle without duplicating the
+ * `OS 9.3 ...` badge or showing a conflicting `Mac OS 9.2.2` line underneath it.
+ * Only `"Mac OS <base>"` strings are used as a parenthetical base so unset or
+ * already-rewritten labels never produce malformed bases.
+ */
+export function libraryRowOsSubtitle(
+  vm: Pick<VmProfile, "os_version">,
+  status?: Pick<UpgradeDiscStatus, "currentOsVersion" | "alreadyUpgraded">,
+): string {
+  if (status?.alreadyUpgraded && status.currentOsVersion !== "unknown") {
+    const trimmed = vm.os_version?.trim() ?? "";
+    if (trimmed.startsWith("Mac OS ")) {
+      const base = trimmed.slice("Mac OS ".length).trim();
+      if (base) return `SheepStation OS (${base} base)`;
+    }
+    return "SheepStation OS";
+  }
+  return installedOsLabel(vm, status);
+}

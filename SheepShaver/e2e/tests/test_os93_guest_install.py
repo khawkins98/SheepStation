@@ -170,7 +170,7 @@ def test_sheep_places_the_same_private_target_at_ata0_for_all_boots(tmp_path, mo
 
 def test_wrong_stopped_partition_cannot_print_pass(tmp_path, monkeypatch, capsys):
     import run_os93_guest_install as runner
-    monkeypatch.setattr(runner, "verify_install", lambda *args: {"partition": 6})
+    monkeypatch.setattr(runner, "verify_install", lambda *args, **kwargs: {"partition": 6})
     runner.write_json(tmp_path / "boot-proof.json", {"partition": 8})
     with pytest.raises(RuntimeError, match="different partition"):
         runner.verify_files(tmp_path, "target", "catalog")
@@ -181,7 +181,7 @@ def test_wrong_stopped_partition_cannot_print_pass(tmp_path, monkeypatch, capsys
 def test_file_failure_cannot_print_pass(tmp_path, monkeypatch, capsys):
     import run_os93_guest_install as runner
     calls = []
-    def verify(target, catalog):
+    def verify(target, catalog, **_kwargs):
         calls.append((target, catalog))
         raise ValueError('bad resource fork')
     monkeypatch.setattr(runner, 'verify_install', verify)
@@ -195,7 +195,7 @@ def test_file_failure_cannot_print_pass(tmp_path, monkeypatch, capsys):
 def test_file_success_precedes_pass(tmp_path, monkeypatch, capsys):
     import run_os93_guest_install as runner
     calls = []
-    monkeypatch.setattr(runner, 'verify_install', lambda *args: calls.append(args) or {'forks': 'ok', 'partition': 6})
+    monkeypatch.setattr(runner, 'verify_install', lambda *args, **kwargs: calls.append(args) or {'forks': 'ok', 'partition': 6})
     runner.write_json(tmp_path / 'boot-proof.json', {'dserr': {'status': 'clean'},
                                                  'guest_resets': 0, 'powerdowns': 1, 'partition': 6})
     runner.verify_files(tmp_path, 'target', 'catalog')
@@ -217,7 +217,7 @@ def test_extra_cold_boots_share_nvram_and_verify_each_stopped_disk(tmp_path, mon
         yield Guest()
         calls.append(('stopped', path.name))
     monkeypatch.setattr(runner, 'boot', boot)
-    monkeypatch.setattr(runner, 'verify_files', lambda path, *args: calls.append(('files', path.name)))
+    monkeypatch.setattr(runner, 'verify_files', lambda path, *args, **kwargs: calls.append(('files', path.name)))
     runner.verify_cold_starts(tmp_path, 'same-nvram', 'target', 'cd', 'catalog', 'Mac HD', 'rage128')
     assert calls == [
         ('boot', 'cold', 'same-nvram', 'target', {'occupied': None, 'display': 'rage128'}),
@@ -298,3 +298,43 @@ def test_close_stuck_hidden_target_times_out_without_more_keys(desktop):
     with pytest.raises(RuntimeError, match="could not reach the Finder desktop"):
         desktop.close_windows("Mac HD")
     desktop.console.key.assert_called_once_with("super-w")
+
+
+def test_install_apple_reopens_installer_cd_when_sheepstation_auto_opened(desktop, monkeypatch):
+    import run_os93_guest_install as runner
+
+    desktop.guard = SimpleNamespace(action=lambda fn: fn())
+    desktop.pid = 42
+    desktop.boot = desktop.path / "boot.log"
+    desktop.log = lambda: ""
+
+    events = []
+    desktop.finder = Mock(side_effect=[
+        finder_snapshot(runner.DISC),
+        finder_snapshot(runner.CD),
+    ])
+    desktop.close_windows = lambda target: events.append(("close_windows", target))
+    desktop.open_item = lambda name: events.append(("open_item", name))
+    desktop.capture = lambda name: events.append(("capture", name))
+
+    monkeypatch.setattr(runner.uidump, "sync_guest_geometry", lambda c, s: None)
+    monkeypatch.setattr(runner.apple, "finder_open_and_wait", lambda *a, **kw: events.append(("open_apple", a[3])))
+    monkeypatch.setattr(runner.apple, "drive_installer", lambda *a, **kw: {"quitFinderUtc": "ok"})
+
+    desktop.install_apple("OS 9.3 Product Acceptance")
+    assert events == [
+        ("close_windows", "OS 9.3 Product Acceptance"),
+        ("open_item", runner.CD),
+        ("open_apple", "Mac OS Install"),
+        ("capture", "apple-welcome"),
+        ("capture", "apple-quit"),
+    ]
+
+    # Unknown front window or target=None without CD in front still fails closed.
+    desktop.finder = Mock(return_value=finder_snapshot("Unknown"))
+    with pytest.raises(RuntimeError, match="installer CD not in front"):
+        desktop.install_apple("OS 9.3 Product Acceptance")
+
+    desktop.finder = Mock(return_value=finder_snapshot(runner.DISC))
+    with pytest.raises(RuntimeError, match="installer CD not in front"):
+        desktop.install_apple()

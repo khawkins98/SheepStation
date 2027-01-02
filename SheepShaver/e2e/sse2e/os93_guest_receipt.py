@@ -10,7 +10,14 @@ import ns_hfs_disk_receipt as hfs
 
 OS_PACKAGE = "org.sheepstation.os"
 APP_PACKAGE = "org.sheepstation.sheepbatchimage"
-INSTALL_RECORD = "/System Folder/Preferences/SheepStation 9.3 Install"
+INSTALL_RECORD = "/System Folder/Preferences/SheepStation OS Receipt"
+PREINSTALLED_GUEST_TOOLS = (
+    ("/System Folder/Extensions/SheepStation Pointer", "INIT", "NSGT"),
+    ("/System Folder/Extensions/SheepStation Hibernate", "INIT", "NSGT"),
+    ("/System Folder/Extensions/SheepStation Webcam", "INIT", "NSGT"),
+    ("/System Folder/Control Panels/SheepStation Settings", "APPL", "NSGT"),
+    ("/Applications (Mac OS 9)/SheepStation Dock", "APPL", "NSGT"),
+)
 
 
 def _file(entries: dict, path: str) -> dict:
@@ -62,7 +69,20 @@ def _verify_payload(volume: hfs.Volume, item: dict, expected: dict) -> dict:
     return result
 
 
-def verify_install(disk: Path, catalog: Path, *, include_app: bool = True) -> dict:
+def expected_os_receipt_bytes(*, include_app: bool = True, gt_preinstalled: bool = False) -> bytes:
+    return (
+        f"SHEEPSTATION-OS-RECEIPT/1\rOS=9.3\rAPP={1 if include_app else 0}\r"
+        f"GT_PREINSTALLED={1 if gt_preinstalled else 0}\r"
+    ).encode("ascii")
+
+
+def verify_install(
+    disk: Path,
+    catalog: Path,
+    *,
+    include_app: bool = True,
+    gt_preinstalled: bool = False,
+) -> dict:
     """Compare the guest's files to the build catalog. Boot and shutdown need separate evidence."""
     raw = catalog.read_bytes()
     disc = json.loads(raw)
@@ -101,9 +121,34 @@ def verify_install(disk: Path, catalog: Path, *, include_app: bool = True) -> di
         # The companion writes this only after the selected payloads finish.
         # Bind it to this verification's selection; a record alone cannot prove
         # the payloads are complete, so they must also pass the checks above.
-        record_data = b"SS93-v1 app=1" if include_app else b"SS93-v1 app=0"
+        guest_tools = {}
+        if gt_preinstalled:
+            for gt_path, expected_type, expected_creator in PREINSTALLED_GUEST_TOOLS:
+                gt_item = _file(entries, gt_path)
+                raw = gt_item["recordSpan"].raw
+                key_len = hfs.be16(raw, 0)
+                info = 2 + key_len + (key_len & 1) + 48
+                file_type = raw[info:info + 4].decode("mac_roman")
+                creator = raw[info + 4:info + 8].decode("mac_roman")
+                if file_type != expected_type:
+                    raise ValueError(f"{gt_path}: unexpected file_type {file_type!r}")
+                if creator != expected_creator:
+                    raise ValueError(f"{gt_path}: unexpected creator {creator!r}")
+                if not (gt_item["dataFork"]["size"] or gt_item["resourceFork"]["size"]):
+                    raise ValueError(f"empty pre-installed Guest Tool {gt_path!r}")
+                guest_tools[gt_path] = {
+                    "cnid": gt_item["cnid"],
+                    "file_type": file_type,
+                    "creator": creator,
+                    "data_fork_bytes": gt_item["dataFork"]["size"],
+                    "resource_fork_bytes": gt_item["resourceFork"]["size"],
+                }
+        record_data = expected_os_receipt_bytes(
+            include_app=include_app,
+            gt_preinstalled=gt_preinstalled,
+        )
         install_record = _verify_payload(volume, _file(entries, INSTALL_RECORD), {
-            "finder_metadata": {"file_type": "TEXT", "creator": "SS93"},
+            "finder_metadata": {"file_type": "TEXT", "creator": "SSOS"},
             "data_fork_bytes": len(record_data),
             "data_fork_sha256": hashlib.sha256(record_data).hexdigest(),
             "resource_fork_bytes": 0,
@@ -115,5 +160,6 @@ def verify_install(disk: Path, catalog: Path, *, include_app: bool = True) -> di
             "clean_unmount": True,
             "system_files": system_files,
             "packages": packages,
+            "guest_tools": guest_tools,
             "install_record": install_record,
         }

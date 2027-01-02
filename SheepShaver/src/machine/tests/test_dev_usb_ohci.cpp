@@ -656,6 +656,42 @@ static void test_mouse_remote_wakeup(void)
 	CHECK(!UsbOhciHidMouseWakeup(&u));
 }
 
+/* A host power request must know that the guest sleeps or has just woken: Mac OS ignores
+ * the Power key then. The register order is the one a 9.2.2 guest wrote at Sleep and wake. */
+static void test_awake_for(void)
+{
+	const uint64_t settle = 10000000000ull;
+	UsbOhci u;
+	g_now_ns = 0;
+	UsbOhciReset(&u, BASE, test_now_ns, NULL);
+	CHECK(UsbOhciAwakeFor(&u, settle));           /* never started: nothing to wait for */
+	g_now_ns = 1000000000ull;
+	wr(&u, OHCI_CONTROL, OHCI_HCFS_OPERATIONAL);
+	CHECK(UsbOhciAwakeFor(&u, settle));           /* start of a boot is not a wake */
+	g_now_ns += 60000000000ull;
+	wr(&u, OHCI_CONTROL, OHCI_HCFS_SUSPEND);
+	CHECK(!UsbOhciAwakeFor(&u, 0));
+	g_now_ns += 60000000000ull;                   /* time asleep is not time awake */
+	CHECK(!UsbOhciAwakeFor(&u, settle));
+	wr(&u, OHCI_CONTROL, OHCI_HCFS_RESUME);
+	CHECK(!UsbOhciAwakeFor(&u, 0));
+	g_now_ns += 20000000ull;
+	wr(&u, OHCI_CONTROL, OHCI_HCFS_OPERATIONAL);
+	CHECK(UsbOhciAwakeFor(&u, 0));
+	CHECK(!UsbOhciAwakeFor(&u, settle));
+	g_now_ns += settle - 1;
+	wr(&u, OHCI_CONTROL, OHCI_HCFS_OPERATIONAL);  /* a rewrite does not restart the count */
+	CHECK(!UsbOhciAwakeFor(&u, settle));
+	g_now_ns += 1;
+	CHECK(UsbOhciAwakeFor(&u, settle));
+	wr(&u, OHCI_CONTROL, OHCI_HCFS_SUSPEND);      /* and again */
+	CHECK(!UsbOhciAwakeFor(&u, 0));
+	wr(&u, OHCI_CONTROL, OHCI_HCFS_OPERATIONAL);
+	CHECK(!UsbOhciAwakeFor(&u, settle));
+	wr(&u, OHCI_CMDSTATUS, OHCI_CMDSTATUS_HCR);
+	CHECK(UsbOhciAwakeFor(&u, settle));
+}
+
 static unsigned g_wake_count = 0;
 static void test_wake(void *) { g_wake_count++; }
 
@@ -758,6 +794,7 @@ static void test_quiet_predicate_wake_and_hcca_coherence(void)
 int main(void)
 {
 	test_mouse_remote_wakeup();
+	test_awake_for();
 	UsbOhci u;
 
 	/* --- power-on signature ------------------------------------------------ */

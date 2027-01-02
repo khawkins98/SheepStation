@@ -15,6 +15,7 @@ import {
   workDiskVolume,
   writableVolumesFor,
 } from "../library/media-modals.ts";
+import { refreshUpgradeDiscStatus } from "../library/upgrade-wizard.ts";
 import { askConfirm } from "../shared/ask.ts";
 import { errorMessage } from "../shared/command-error.ts";
 import {
@@ -56,6 +57,7 @@ import { colourLabel, resolutionPreview } from "../shared/resolution-preview.ts"
 import {
   buildRestoredConsoleWindowState,
   buildSdl3ChromePayload,
+  dockOsVersionForVm,
   formatSdl3WindowTitle,
   partitionSdl3DroppedPaths,
   planSdl3NoWorkDiskDrop,
@@ -279,10 +281,47 @@ export async function captureSdl3WindowFrame(vmId: string): Promise<void> {
   }
 }
 
+const upgradeDiscStatusPending = new Set<string>();
+
+/**
+ * Installed NewWorld Macs outside active OS 9.3 setup can carry an OS 9.3
+ * receipt while `profile.os_version` stays on the `Mac OS 9.2.2` Gestalt
+ * baseline. Wait for `upgradeDiscStatusByVm` before pushing title or Dock OS
+ * so the frontend never overwrites Rust's launch `SheepStation OS ...` labels.
+ */
+export function needsUpgradeDiscStatusBeforeSync(
+  vm: Pick<VmProfile, "id" | "machine_target" | "newworld_boot_role" | "os93_setup">,
+): boolean {
+  return (
+    vm.machine_target === "newworld"
+    && vm.newworld_boot_role === "installed"
+    && !vm.os93_setup
+    && !store.upgradeDiscStatusByVm.has(vm.id)
+  );
+}
+
+function ensureUpgradeDiscStatusBeforeSync(
+  vm: Pick<VmProfile, "id" | "machine_target" | "newworld_boot_role" | "os93_setup">,
+): boolean {
+  if (!needsUpgradeDiscStatusBeforeSync(vm)) return false;
+  if (!upgradeDiscStatusPending.has(vm.id)) {
+    upgradeDiscStatusPending.add(vm.id);
+    // Deduplicate concurrent title/chrome/poll calls without poisoning retries
+    // after transient IPC errors (unlike upgradeDiscStatusSeq).
+    void refreshUpgradeDiscStatus(vm.id)
+      .catch(() => {})
+      .finally(() => {
+        upgradeDiscStatusPending.delete(vm.id);
+      });
+  }
+  return true;
+}
+
 export async function syncSdl3WindowTitleForVm(vmId: string): Promise<void> {
   if (!store.runningVmIds.has(vmId)) return;
   const vm = store.vms.find((candidate) => candidate.id === vmId);
   if (!vm) return;
+  if (ensureUpgradeDiscStatusBeforeSync(vm)) return;
   const frontApp = store.consoleFrontAppByVm.get(vmId) ?? null;
   const mcpControl = store.mcpControlByVm.get(vmId) ?? null;
   const nextTitle = formatSdl3WindowTitle(vm, frontApp, true, mcpControl, store.upgradeDiscStatusByVm.get(vmId));
@@ -307,6 +346,12 @@ export async function pollSdl3FrontApp(vm: VmProfile): Promise<void> {
     const prevFront = store.consoleFrontAppByVm.get(vm.id) ?? null;
     const frontApp = settledFrontApp(parseUiSnapshotFrontApp(raw), prevFront);
     store.consoleFrontAppByVm.set(vm.id, frontApp);
+    if (prevFront !== frontApp && store.currentView === "library" && store.selectedVmId === vm.id) {
+      const frontEl = document.querySelector<HTMLElement>(".sdl3-running-panel [data-sdl3-front-app]");
+      if (frontEl) applyTextIfChanged(frontEl, formatFrontAppDisplay(frontApp));
+      else store.requestRender();
+    }
+    if (ensureUpgradeDiscStatusBeforeSync(vm)) return;
     const nextTitle = formatSdl3WindowTitle(
       vm,
       frontApp,
@@ -317,11 +362,6 @@ export async function pollSdl3FrontApp(vm: VmProfile): Promise<void> {
     if (store.sdl3WindowTitleByVm.get(vm.id) !== nextTitle) {
       await invoke("set_vm_window_title", { id: vm.id, title: nextTitle });
       store.sdl3WindowTitleByVm.set(vm.id, nextTitle);
-    }
-    if (prevFront !== frontApp && store.currentView === "library" && store.selectedVmId === vm.id) {
-      const frontEl = document.querySelector<HTMLElement>(".sdl3-running-panel [data-sdl3-front-app]");
-      if (frontEl) applyTextIfChanged(frontEl, formatFrontAppDisplay(frontApp));
-      else store.requestRender();
     }
   } catch {
     // RPC may still be initializing or shutting down; retain safe state.
@@ -408,6 +448,7 @@ export async function syncSdl3ChromeForVm(vmId: string, force = false): Promise<
   if (!store.runningVmIds.has(vmId)) return;
   const vm = store.vms.find((candidate) => candidate.id === vmId);
   if (!vm) return;
+  if (ensureUpgradeDiscStatusBeforeSync(vm)) return;
   if (!store.writableVolumesByVm.has(vm.id) && !store.sdl3WritableVolumesPending.has(vm.id)) {
     store.sdl3WritableVolumesPending.add(vm.id);
     void refreshWritableVolumes(vm.id)
@@ -424,6 +465,7 @@ export async function syncSdl3ChromeForVm(vmId: string, force = false): Promise<
     maybePromptGuestTools(vm.id);
   }
   const unclassicDiskAttached = store.unclassicDiskAttachedVmIds.has(vm.id);
+  const transientDiscAttached = store.transientDiscAttachedVmIds.has(vm.id);
   const guestTools = guestToolsReadinessFor(vm);
   const writableStatus = writableVolumesFor(vm.id);
   const writableSupported = writableStatus ? writableStatus.supported : opticalDeviceReadiness(vm).ready;
@@ -433,6 +475,7 @@ export async function syncSdl3ChromeForVm(vmId: string, force = false): Promise<
     workDiskOnTheMac: Boolean(workDiskVolume(vm.id)?.present),
     writableVolumesSupported: writableSupported,
     unclassicDiskAttached,
+    transientDiscAttached,
   };
   const reason = (kind: DeviceKind) =>
     deviceMenuItems(kind, vm, deviceView).find((item) => item.explanation)?.label ?? null;
@@ -444,13 +487,14 @@ export async function syncSdl3ChromeForVm(vmId: string, force = false): Promise<
   const stateJson = buildSdl3ChromePayload({
     vm_id: vm.id,
     mac_name: vm.name,
+    os_version: dockOsVersionForVm(vm, store.upgradeDiscStatusByVm.get(vm.id)),
     resolution_locked: store.sdl3ResolutionLocked.has(vm.id),
     host_muted: store.sdl3HostAudioQuietByVm.get(vm.id) ?? false,
     mouse_grabbed: store.sdl3MouseGrabbedByVm.get(vm.id) ?? false,
     fullscreen: store.sdl3FullscreenByVm.get(vm.id) ?? false,
     seamless: store.sdl3SeamlessByVm.get(vm.id) ?? false,
     can_restart: canRestartMac(vm),
-    snapshot_busy: store.snapshotBusyByVm.has(vm.id) || Boolean(os93SnapshotRestriction(vm)),
+    snapshot_busy: store.snapshotBusyByVm.has(vm.id) || Boolean(os93SnapshotRestriction(vm)) || transientDiscAttached,
     can_use_optical: opticalDeviceReadiness(vm).ready && !vm.exchange_disk && !unclassicDiskAttached,
     has_disc: !usesOs93SetupCd(vm) && Boolean(vm.runtime_optical_media),
     optical_label: usesOs93SetupCd(vm) ? os93DiscLabel(vm) : vm.runtime_optical_media ? discLabelFor(vm.runtime_optical_media) : null,
@@ -1090,7 +1134,10 @@ export function showConsoleCloseDecision(
     id: "console-close-modal",
     titleId: "console-close-title",
     descriptionId: "console-close-description",
-    html: renderConsoleCloseDecision(vm.name, { ...options, canSuspend: !os93SnapshotRestriction(vm) }),
+    html: renderConsoleCloseDecision(vm.name, {
+      ...options,
+      canSuspend: !os93SnapshotRestriction(vm) && !store.transientDiscAttachedVmIds.has(vm.id),
+    }),
     attr: "closeDecision",
     initialFocus: "keep-running",
   });
@@ -1110,6 +1157,7 @@ export async function setMacSleep(id: string, wantSleep: boolean): Promise<void>
     } else {
       store.sleepingVmIds.delete(id);
       store.unclassicDiskAttachedVmIds.delete(id);
+      store.transientDiscAttachedVmIds.delete(id);
     }
     store.requestRender();
   } catch (err) {

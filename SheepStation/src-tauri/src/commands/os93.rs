@@ -13,7 +13,7 @@ use std::{
     fs,
     io::{Read, Write},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{atomic::{AtomicU64, Ordering}, Arc, OnceLock},
 };
 use tauri::{Emitter, Manager};
@@ -193,12 +193,20 @@ impl Companion {
 
 /// Read only host receipts here. Package recovery under this launch's lease
 /// has already reconciled them against the stopped system disk.
-pub(crate) fn installed_version(profile: &VmProfile) -> Option<sheeppkg_v2::SheepStationOsVersion> {
-    if profile.os93_setup.is_some() || !profile.is_installed_newworld() {
+/// Enforce the same deferred-setup and baseline guards as `detect_installed_os_version`
+/// so launch title, live rename, and Dock icon agree without opening the running disk.
+pub(crate) fn installed_version_in(
+    profile: &VmProfile,
+    vm_dir: &Path,
+) -> Option<sheeppkg_v2::SheepStationOsVersion> {
+    if profile.os93_setup.is_some()
+        || profile.os93_setup_deferred
+        || !profile.is_installed_newworld()
+        || sheeppkg_v2::require_upgrade_baseline(profile).is_err()
+    {
         return None;
     }
-    let recorded =
-        installed_state::recorded_for_display(profile, &vm::vm_dir_for(&profile.id)).ok()?;
+    let recorded = installed_state::recorded_for_display(profile, vm_dir).ok()?;
     let receipt = recorded.get(sheeppkg_v2::SHEEPSTATION_OS_PACKAGE_ID)?;
     sheeppkg_v2::SheepStationOsVersion::from_receipt(&receipt.version)
         .ok()

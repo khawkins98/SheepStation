@@ -572,6 +572,13 @@ static void refresh(Installer *ui)
 
 static void install_selection(Installer *ui)
 {
+    if (!gt_boot_volume_is_writable()) {
+        gt_alert(kAlertStopAlert,
+                 "\pStartup disk is read-only.",
+                 "\pCannot install Classic Software while started from a locked disc. "
+                 "Start up from your Mac OS 9.2.2 hard disk first.");
+        return;
+    }
     CursHandle watch = GetCursor(watchCursor);
     if (watch != NULL) SetCursor(*watch);
     for (int i = 0; i < ui->payload.count; ++i) {
@@ -839,6 +846,13 @@ int main(void)
     Installer ui = {0};
     FSSpec sibling;
     gt_init_toolbox();
+    if (!gt_boot_volume_is_writable()) {
+        gt_alert(kAlertStopAlert,
+                 "\pStartup disk is read-only.",
+                 "\pCannot install Classic Software while started from a locked disc. "
+                 "Start up from your Mac OS 9.2.2 hard disk first.");
+        return 0;
+    }
     RegisterAppearanceClient();
     /* Finder's Restart and Shut Down send a normal Quit Apple event. */
     AEEventHandlerUPP quit_handler = NewAEEventHandlerUPP(handle_quit);

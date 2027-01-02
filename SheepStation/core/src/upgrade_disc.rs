@@ -26,7 +26,8 @@ use crate::vm::{self, VmProfile};
 pub const UPGRADE_DISC_PIN_SCHEMA: &str = "sheepstation-upgrade-disc-pin/1";
 pub const UPGRADE_DISC_PIN_FILENAME: &str = "upgrade-disc-pin.json";
 pub const UPGRADE_DISC_CATALOG_FILENAME: &str = "upgrade-disc.json";
-pub const UPGRADE_DISC_README_PATH: &str = "/Read Me (OS 9.3 Beta 1)";
+pub const UPGRADE_DISC_README_PATH: &str = "/OS Upgrades/Read Me (OS 9.3)";
+pub const GUEST_OS_RECEIPT_PATH: &str = "/System Folder/Preferences/SheepStation OS Receipt";
 pub const MAX_UPGRADE_DISC_README_BYTES: usize = 64 * 1024;
 /// `currentOsVersion` of a Mac whose disk could not be checked.
 pub const UNKNOWN_OS_VERSION: &str = "unknown";
@@ -144,18 +145,18 @@ pub fn locate_bundle_dir_with(
     }
     let mut candidates = Vec::new();
     if let Some(res_dir) = resource_dir {
-        candidates.push(res_dir.join("upgrade-disc"));
+        candidates.push(res_dir.join("sheepstation-disc"));
     }
     if let Some(exe) = exe {
         if let Some(dir) = exe.parent() {
-            candidates.push(dir.join("../Resources/upgrade-disc"));
+            candidates.push(dir.join("../Resources/sheepstation-disc"));
         }
     }
     if let Some(root) = repo_root {
         let target_dir = root.join("SheepStation/src-tauri/target");
         let in_checkout_target = exe.is_some_and(|p| exe_inside_dir(p, &target_dir));
         if allow_dev_fallback || in_checkout_target {
-            candidates.push(root.join("SheepStation/build/upgrade-disc"));
+            candidates.push(root.join("SheepShaver/build/sheepstation-disc"));
         }
     }
     candidates
@@ -364,7 +365,7 @@ fn verified_guest_bundle(
             }
         }
     }
-    let app = sheeppkg_v2::inspect_offline_payload_bytes(&bytes, "/Install SheepStation OS 9.3")?;
+    let app = sheeppkg_v2::inspect_offline_payload_bytes(&bytes, "/OS Upgrades/Install SheepStation OS")?;
     if app.file_type != *b"APPL"
         || app.creator != *b"SS93"
         || app.fd_flags & 0x0400 == 0
@@ -373,16 +374,14 @@ fn verified_guest_bundle(
     {
         return Err("The companion has no valid guest installer application.".into());
     }
-    // The #424 app also passed the Finder and PowerPC checks. Require an
-    // explicit declaration of the selection record checked on shutdown.
     let resources = crate::hfs_classic::parse_resource_fork(&app.resource_fork)
         .map_err(|detail| format!("Cannot read the guest installer's resources: {detail}"))?;
     if !resources
         .get(&("SS93".into(), 128))
-        .is_some_and(|(_, body)| body == b"SS93-v1")
+        .is_some_and(|(_, body)| body == b"SHEEPSTATION-OS-RECEIPT/1")
     {
         return Err(
-            "Use the current 9.3 companion. This installer lacks the SS93-v1 completion record protocol."
+            "Use the current 9.3 companion. This installer lacks the SHEEPSTATION-OS-RECEIPT/1 completion record protocol."
                 .into(),
         );
     }
@@ -436,32 +435,36 @@ pub fn adopt_guest_install(
     }
     let mut disk = DiskView::open(&disk_path)?;
     disk.verify_guest_baseline()?;
-    let marker_record = |selected: bool| {
-        let bytes = if selected {
-            b"SS93-v1 app=1"
-        } else {
-            b"SS93-v1 app=0"
+    let marker_record = |selected: bool, gt_preinstalled: bool| {
+        let bytes: &[u8] = match (selected, gt_preinstalled) {
+            (false, false) => b"SHEEPSTATION-OS-RECEIPT/1\rOS=9.3\rAPP=0\rGT_PREINSTALLED=0\r",
+            (true, false) => b"SHEEPSTATION-OS-RECEIPT/1\rOS=9.3\rAPP=1\rGT_PREINSTALLED=0\r",
+            (false, true) => b"SHEEPSTATION-OS-RECEIPT/1\rOS=9.3\rAPP=0\rGT_PREINSTALLED=1\r",
+            (true, true) => b"SHEEPSTATION-OS-RECEIPT/1\rOS=9.3\rAPP=1\rGT_PREINSTALLED=1\r",
         };
         InstalledPayloadRecord {
-            install_path: "/System Folder/Preferences/SheepStation 9.3 Install".into(),
+            install_path: GUEST_OS_RECEIPT_PATH.into(),
             data_fork_sha256: sheeppkg_v2::sha256_hex(bytes),
             data_fork_bytes: bytes.len() as u64,
             resource_fork_sha256: sheeppkg_v2::sha256_hex(b""),
             resource_fork_bytes: 0,
             file_type: "TEXT".into(),
-            creator: "SS93".into(),
+            creator: "SSOS".into(),
             fd_flags: 0,
         }
     };
-    // This target-only completion record is published last, after all selected payloads.
-    // It establishes selection, not ownership of a coincidentally identical unchecked app.
-    let marker = match (
-        disk.state_of(&marker_record(false))?,
-        disk.state_of(&marker_record(true))?,
-    ) {
-        (FileState::Intact | FileState::Marked, _) => Some(false),
-        (_, FileState::Intact | FileState::Marked) => Some(true),
-        (FileState::Absent, FileState::Absent) => None,
+    // Frozen versioned guest OS receipt published last after all selected payloads.
+    // Zero legacy Beta 1 SheepStation 9.3 Install / SS93-v1 migration.
+    let state_app0_gt0 = disk.state_of(&marker_record(false, false))?;
+    let state_app0_gt1 = disk.state_of(&marker_record(false, true))?;
+    let state_app1_gt0 = disk.state_of(&marker_record(true, false))?;
+    let state_app1_gt1 = disk.state_of(&marker_record(true, true))?;
+    let marker = match (state_app0_gt0, state_app0_gt1, state_app1_gt0, state_app1_gt1) {
+        (FileState::Intact | FileState::Marked, _, _, _)
+        | (_, FileState::Intact | FileState::Marked, _, _) => Some(false),
+        (_, _, FileState::Intact | FileState::Marked, _)
+        | (_, _, _, FileState::Intact | FileState::Marked) => Some(true),
+        (FileState::Absent, FileState::Absent, FileState::Absent, FileState::Absent) => None,
         _ => {
             return Err(
                 "The guest install completion record is invalid. Retry the installer.".into(),
@@ -1235,12 +1238,12 @@ pub(crate) mod tests {
     fn locate_bundle_respects_packaged_and_dev_fallback_boundaries() {
         let tmp = crate::test_support::TempDir::new("ss-upgrade-locate");
         let res_dir = tmp.path().join("Resources");
-        let res_bundle = res_dir.join("upgrade-disc");
+        let res_bundle = res_dir.join("sheepstation-disc");
         std::fs::create_dir_all(&res_bundle).unwrap();
         std::fs::write(res_bundle.join(UPGRADE_DISC_PIN_FILENAME), b"{}").unwrap();
 
         let repo = tmp.path().join("repo");
-        let dev_bundle = repo.join("SheepStation/build/upgrade-disc");
+        let dev_bundle = repo.join("SheepShaver/build/sheepstation-disc");
         std::fs::create_dir_all(&dev_bundle).unwrap();
         std::fs::write(dev_bundle.join(UPGRADE_DISC_PIN_FILENAME), b"{}").unwrap();
 
@@ -1704,16 +1707,21 @@ pub(crate) mod tests {
     }
 
     pub(crate) fn write_guest_marker(disk: &Path, bytes: &[u8]) {
+        let payload = match bytes {
+            b"SS93-v1 app=0" => b"SHEEPSTATION-OS-RECEIPT/1\rOS=9.3\rAPP=0\rGT_PREINSTALLED=0\r",
+            b"SS93-v1 app=1" => b"SHEEPSTATION-OS-RECEIPT/1\rOS=9.3\rAPP=1\rGT_PREINSTALLED=0\r",
+            other => other,
+        };
         fixture_system_name(disk, "System Folder", "System Foldez");
         crate::hfsplus_pkg_fs::ensure_folder(disk, "/System Foldez/Preferences").unwrap();
         crate::hfsplus_pkg_fs::install_file(
             disk,
             &HfsPlusFileSpec {
-                install_path: "/System Foldez/Preferences/SheepStation 9.3 Install",
-                data_fork: bytes,
+                install_path: "/System Foldez/Preferences/SheepStation OS Receipt",
+                data_fork: payload,
                 resource_fork: b"",
                 file_type: *b"TEXT",
-                file_creator: *b"SS93",
+                file_creator: *b"SSOS",
                 fd_flags: 0,
             },
         )
@@ -1785,7 +1793,10 @@ pub(crate) mod tests {
                     .unwrap();
                 }
             }
-            write_guest_marker(&disk, b"SS93-v1 app=1");
+            write_guest_marker(
+                &disk,
+                b"SHEEPSTATION-OS-RECEIPT/1\rOS=9.3\rAPP=1\rGT_PREINSTALLED=0\r",
+            );
             let dir = vm::vm_dir_for(&p.id);
             let lease = vm::lock_storage(&p.id).unwrap();
             let before = package_install::sha256_file_stream(&disk).unwrap();
@@ -1802,7 +1813,8 @@ pub(crate) mod tests {
     pub(crate) fn guest_bundle(dir: &Path) -> LoadedUpgradeDiscBundle {
         let mut b = load_test_bundle(dir);
         let resources =
-            crate::preformat::build_resource_fork(&[("SS93", 128, b"SS93-v1")]).unwrap();
+            crate::preformat::build_resource_fork(&[("SS93", 128, b"SHEEPSTATION-OS-RECEIPT/1")])
+                .unwrap();
         add_guest_installer(&mut b, &resources);
         b
     }
@@ -1833,7 +1845,7 @@ pub(crate) mod tests {
             })
             .collect();
         specs.push(HfsPlusFileSpec {
-            install_path: "/Install SheepStation OS 9.3",
+            install_path: "/OS Upgrades/Install SheepStation OS",
             data_fork: b"Joy!peffpwpcinstaller",
             resource_fork: resources,
             file_type: *b"APPL",
@@ -1908,7 +1920,10 @@ pub(crate) mod tests {
                     copy(desc);
                 }
             }
-            write_guest_marker(&disk, b"SS93-v1 app=1");
+            write_guest_marker(
+                &disk,
+                b"SHEEPSTATION-OS-RECEIPT/1\rOS=9.3\rAPP=1\rGT_PREINSTALLED=0\r",
+            );
             assert!(adopt_guest_install(&p, &dir, &lease, &b).unwrap());
             assert!(evaluate_upgrade_disc_status(&p, &dir, Ok(&b), true, None, false).already_upgraded);
             std::fs::write(&disk, baseline).unwrap();
@@ -1954,7 +1969,10 @@ pub(crate) mod tests {
                     copy(desc);
                 }
             }
-            write_guest_marker(&disk, b"SS93-v1 app=1");
+            write_guest_marker(
+                &disk,
+                b"SHEEPSTATION-OS-RECEIPT/1\rOS=9.3\rAPP=1\rGT_PREINSTALLED=0\r",
+            );
             let clean = std::fs::read(&disk).unwrap();
             let mut dirty = clean.clone();
             dirty[64 * 512 + 1024 + 6] &= !1;
@@ -2014,7 +2032,10 @@ pub(crate) mod tests {
                 }
             }
             assert!(adopt_guest_install(&p, &dir, &lease, &b).is_err());
-            write_guest_marker(&disk_of("guest"), b"SS93-v1 app=0");
+            write_guest_marker(
+                &disk_of("guest"),
+                b"SHEEPSTATION-OS-RECEIPT/1\rOS=9.3\rAPP=0\rGT_PREINSTALLED=0\r",
+            );
             let before = std::fs::read(disk_of("guest")).unwrap();
             package_install::set_install_fault(Some("guest-adopt-receipt-dir-sync"));
             assert!(adopt_guest_install(&p, &dir, &lease, &b).is_err());
@@ -2069,12 +2090,39 @@ pub(crate) mod tests {
         vm::test_with_library_root(root.path(), || {
             let b = guest_bundle(&root.path().join("disc"));
             for (id, marker, app, success) in [
-                ("invalid", b"SS93-v1 app=0\n".as_slice(), false, false),
-                ("missing-app", b"SS93-v1 app=1".as_slice(), false, false),
-                ("selected", b"SS93-v1 app=1".as_slice(), true, true),
+                (
+                    "invalid",
+                    b"SHEEPSTATION-OS-RECEIPT/1\rOS=9.3\rAPP=0\rGT_PREINSTALLED=0\n".as_slice(),
+                    false,
+                    false,
+                ),
+                (
+                    "missing-app",
+                    b"SHEEPSTATION-OS-RECEIPT/1\rOS=9.3\rAPP=1\rGT_PREINSTALLED=0\r".as_slice(),
+                    false,
+                    false,
+                ),
+                (
+                    "selected",
+                    b"SHEEPSTATION-OS-RECEIPT/1\rOS=9.3\rAPP=1\rGT_PREINSTALLED=0\r".as_slice(),
+                    true,
+                    true,
+                ),
+                (
+                    "selected-gt1",
+                    b"SHEEPSTATION-OS-RECEIPT/1\rOS=9.3\rAPP=1\rGT_PREINSTALLED=1\r".as_slice(),
+                    true,
+                    true,
+                ),
+                (
+                    "unchecked-gt1",
+                    b"SHEEPSTATION-OS-RECEIPT/1\rOS=9.3\rAPP=0\rGT_PREINSTALLED=1\r".as_slice(),
+                    true,
+                    true,
+                ),
                 (
                     "unchecked-identical",
-                    b"SS93-v1 app=0".as_slice(),
+                    b"SHEEPSTATION-OS-RECEIPT/1\rOS=9.3\rAPP=0\rGT_PREINSTALLED=0\r".as_slice(),
                     true,
                     true,
                 ),
@@ -2109,7 +2157,7 @@ pub(crate) mod tests {
                 write_guest_marker(&disk, marker);
                 let dir = vm::vm_dir_for(id);
                 let lease = vm::lock_storage(id).unwrap();
-                if id == "unchecked-identical" {
+                if id.starts_with("unchecked") {
                     assert!(adopt_guest_install(&p, &dir, &lease, &b).unwrap());
                     assert_eq!(
                         installed_state::installed_on_disk(&p, &dir).unwrap().len(),
@@ -2166,15 +2214,66 @@ pub(crate) mod tests {
         // The protocol must be at the declared type and ID, with an exact value.
         for (case, item) in [
             ("pr424", ("DLOG", 128, b"installer".as_slice())),
-            ("wrong-id", ("SS93", 129, b"SS93-v1".as_slice())),
-            ("future", ("SS93", 128, b"SS93-v10".as_slice())),
+            ("wrong-id", ("SS93", 129, b"SHEEPSTATION-OS-RECEIPT/1".as_slice())),
+            ("legacy-v1", ("SS93", 128, b"SS93-v1".as_slice())),
+            ("future", ("SS93", 128, b"SHEEPSTATION-OS-RECEIPT/2".as_slice())),
         ] {
             let resources = crate::preformat::build_resource_fork(&[item]).unwrap();
             let mut b = load_test_bundle(&root.path().join(case));
             add_guest_installer(&mut b, &resources);
-            assert!(verify_guest_companion(&b).unwrap_err().contains("SS93-v1"));
+            assert!(verify_guest_companion(&b)
+                .unwrap_err()
+                .contains("SHEEPSTATION-OS-RECEIPT/1"));
         }
         verify_guest_companion(&guest_bundle(&root.path().join("current"))).unwrap();
+    }
+
+    #[test]
+    fn guest_adoption_ignores_legacy_beta1_marker_file() {
+        let root = crate::test_support::TempDir::new("guest-no-beta1-migration");
+        vm::test_with_library_root(root.path(), || {
+            let b = guest_bundle(&root.path().join("disc"));
+            let p = make_enhanced_mac("legacy-beta1");
+            let disk = disk_of(&p.id);
+            guest_test_baseline(&disk);
+            for desc in &b.catalog.packages[0].payloads {
+                let f =
+                    sheeppkg_v2::inspect_offline_payload_file(&b.media_path, &desc.source_path)
+                        .unwrap();
+                crate::hfsplus_pkg_fs::install_file(
+                    &disk,
+                    &HfsPlusFileSpec {
+                        install_path: &desc.install_path,
+                        data_fork: &f.data_fork,
+                        resource_fork: &f.resource_fork,
+                        file_type: f.file_type,
+                        file_creator: f.creator,
+                        fd_flags: f.fd_flags,
+                    },
+                )
+                .unwrap();
+            }
+            fixture_system_name(&disk, "System Folder", "System Foldez");
+            crate::hfsplus_pkg_fs::ensure_folder(&disk, "/System Foldez/Preferences").unwrap();
+            crate::hfsplus_pkg_fs::install_file(
+                &disk,
+                &HfsPlusFileSpec {
+                    install_path: "/System Foldez/Preferences/SheepStation 9.3 Install",
+                    data_fork: b"SS93-v1 app=0",
+                    resource_fork: b"",
+                    file_type: *b"TEXT",
+                    file_creator: *b"SS93",
+                    fd_flags: 0,
+                },
+            )
+            .unwrap();
+            fixture_system_name(&disk, "System Foldez", "System Folder");
+            let dir = vm::vm_dir_for(&p.id);
+            let lease = vm::lock_storage(&p.id).unwrap();
+            assert!(adopt_guest_install(&p, &dir, &lease, &b)
+                .unwrap_err()
+                .contains("partial or changed"));
+        });
     }
 
     #[test]

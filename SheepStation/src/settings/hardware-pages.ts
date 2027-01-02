@@ -213,7 +213,7 @@ function renderHardwarePageContent(vm: VmProfile, running: boolean, page: string
         ${!usesOs93SetupCd(vm) && vm.unclassic?.enabled && vm.runtime_optical_media ? '<p class="ss-text-muted" role="status" data-unclassic-slot-notice>To mount the UnClassic volume, eject the disc and start this Mac from SheepStation with the second disk slot free. Shortcuts copied onto your Mac startup disk still launch UnClassic normally.</p>' : ""}` : `
         <p class="ss-text-muted">This Mac selects its boot disc before starting.</p>
         <button class="btn btn-secondary" data-action="switch-section" data-section="system-disk">Choose Startup Disc…</button>`}
-      ${renderGuestToolsGroup(vm, running, context.guestTools)}`;
+      ${renderGuestToolsGroup(vm, running, context.guestTools, Boolean(context.transientDiscAttached), unclassicHoldsSlot)}`;
     }
     case "guest-services": return renderGuestServices(context.diskService, running);
     case "shared-folder": {

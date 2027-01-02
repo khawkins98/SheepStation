@@ -1,5 +1,6 @@
 /* Standalone companion for the universal Mac OS 9.2.2 install CD. */
 #include "guest_tools_common.h"
+#include "gt_settings_query.h"
 #include <stdio.h>
 
 /* PowerPC Universal Interfaces declarations missing from Retro68 Multiverse.
@@ -14,25 +15,50 @@ extern pascal Boolean IsDriveSelectable(UInt16);
 extern pascal OSErr SetSelectedStartupDevice(UInt16);
 extern pascal OSErr GetSelectedStartupDevice(UInt16 *);
 
+enum {
+    kFolderRoot = 0,
+    kFolderSystem = 1,
+    kAboutIndex = 2,
+    kCoreFiles = 5,
+    kAppIndex = 5,
+    kGtFirstIndex = 6,
+    kRoot = 2
+};
+
 typedef struct {
-    ConstStr255Param source, folder;
+    ConstStr255Param source;
+    short folder_base;
+    ConstStr255Param folder;
     const char *name;
     OSType type, creator;
+    Boolean clear_inited;
 } Payload;
 
 static const Payload files[] = {
-    {"\pStartupScreen", "\pSystem Folder", "StartupScreen", 'PICT', 'ttxt'},
-    {"\pRead Me (OS 9.3 Beta 1)", "\pApplications (Mac OS 9)",
-     "SheepStation OS 9.3 Beta 1 Read Me", 'TEXT', 'ttxt'},
-    {"\pAbout SheepStation OS 9.3", "\p:System Folder:Apple Menu Items",
-     "About SheepStation OS 9.3", 'TEXT', 'ttxt'},
-    {"\p:Desktop Pictures:SheepStation 9.3", "\p:System Folder:Appearance:Desktop Pictures",
-     "SheepStation 9.3", 'JPEG', 'apcp'},
-    {"\p:Desktop Pictures:SheepStation 9.3 Classic", "\p:System Folder:Appearance:Desktop Pictures",
-     "SheepStation 9.3 Classic", 'JPEG', 'apcp'},
-    {"\p:Applications:SheepBatchImage", "\pApplications (Mac OS 9)", "SheepBatchImage", 'APPL', 'SbI1'}
+    {"\p:OS Upgrades:StartupScreen", kFolderRoot, "\pSystem Folder",
+     "StartupScreen", 'PICT', 'ttxt', false},
+    {"\p:OS Upgrades:Read Me (OS 9.3)", kFolderRoot, "\pApplications (Mac OS 9)",
+     "SheepStation OS 9.3 Read Me", 'TEXT', 'ttxt', false},
+    {"\p:OS Upgrades:About SheepStation OS 9.3", kFolderRoot, "\p:System Folder:Apple Menu Items",
+     "About SheepStation OS 9.3", 'TEXT', 'ttxt', false},
+    {"\p:OS Upgrades:Desktop Pictures:SheepStation 9.3", kFolderRoot, "\p:System Folder:Appearance:Desktop Pictures",
+     "SheepStation 9.3", 'JPEG', 'apcp', false},
+    {"\p:OS Upgrades:Desktop Pictures:SheepStation 9.3 Classic", kFolderRoot, "\p:System Folder:Appearance:Desktop Pictures",
+     "SheepStation 9.3 Classic", 'JPEG', 'apcp', false},
+    {"\p:Applications:SheepBatchImage", kFolderRoot, "\pApplications (Mac OS 9)",
+     "SheepBatchImage", 'APPL', 'SbI1', false},
+    {"\p:Pointer:SheepStation Pointer", kFolderSystem, "\pExtensions",
+     "SheepStation Pointer", 'INIT', 'NSGT', true},
+    {"\p:Hibernate:SheepStation Hibernate", kFolderSystem, "\pExtensions",
+     "SheepStation Hibernate", 'INIT', 'NSGT', true},
+    {"\p:Webcam:SheepStation Webcam", kFolderSystem, "\pExtensions",
+     "SheepStation Webcam", 'INIT', 'NSGT', true},
+    {"\p:SheepStation Settings:SheepStation Settings", kFolderSystem, "\pControl Panels",
+     "SheepStation Settings", 'APPL', 'NSGT', true},
+    {"\p:SheepStation Dock:SheepStation Dock", kFolderRoot, "\pApplications (Mac OS 9)",
+     "SheepStation Dock", 'APPL', 'NSGT', true}
 };
-enum { kFiles = sizeof files / sizeof files[0], kRoot = 2 };
+enum { kFiles = sizeof files / sizeof files[0] };
 
 typedef struct {
     short volume;
@@ -81,7 +107,7 @@ static Boolean find_target(short source, Target *t)
         if (vol == boot) {
             cd = locked && EqualString(name, "\pMac OS 9.2.2", true, true);
         } else if (vol == source) {
-            companion = locked && EqualString(name, "\pSheepStation 9.3", true, true);
+            companion = locked && EqualString(name, "\pSheepStation", true, true);
         } else if (!locked) {
             /* The proof has exactly one writable ATA target. Never guess
              * between destinations or write to the running System Folder. */
@@ -98,7 +124,7 @@ static Boolean find_target(short source, Target *t)
 extern Boolean stock_desktop(short volume, long system);
 extern OSErr install_desktop(short volume, long system);
 
-static Boolean choose_install(const Target *t, int *count, Boolean *wallpaper)
+static Boolean choose_install(const Target *t, Boolean *app, Boolean *wallpaper, Boolean *gt_preinstall)
 {
     ParamText(t->name, NULL, NULL, NULL);
     DialogPtr dialog = GetNewDialog(128, NULL, (WindowPtr)-1);
@@ -114,15 +140,20 @@ static Boolean choose_install(const Target *t, int *count, Boolean *wallpaper)
     Boolean eligible = stock_desktop(t->volume, t->system);
     SetControlValue(picture, eligible);
     if (!eligible) HiliteControl(picture, 255);
+    GetDialogItem(dialog, 8, &kind, &item, &rect);
+    ControlHandle gt_box = (ControlHandle)item;
+    SetControlValue(gt_box, 1);
     SetDialogDefaultItem(dialog, 1);
     SetDialogCancelItem(dialog, 2);
     do {
         ModalDialog(NULL, &hit);
         if (hit == 3) SetControlValue(box, !GetControlValue(box));
         if (hit == 6 && eligible) SetControlValue(picture, !GetControlValue(picture));
+        if (hit == 8) SetControlValue(gt_box, !GetControlValue(gt_box));
     } while (hit != 1 && hit != 2);
-    *count = GetControlValue(box) ? kFiles : kFiles - 1;
+    *app = GetControlValue(box) != 0;
     *wallpaper = eligible && GetControlValue(picture);
+    *gt_preinstall = GetControlValue(gt_box) != 0;
     DisposeDialog(dialog);
     return hit == 1;
 }
@@ -132,6 +163,7 @@ typedef struct {
     FSRef own;
     UInt16 name[64];
     UInt32 length;
+    UInt16 src_flags;
     Boolean adopted, staged;
 } Copy;
 
@@ -164,7 +196,7 @@ static OSErr equal_fork(FSSpec *a, FSSpec *b, Boolean resource)
     return err ? err : close;
 }
 
-static OSErr prepare(short source, short target, int index, Copy *copy)
+static OSErr prepare(short source, const Target *t, int index, Copy *copy)
 {
     const Payload *f = &files[index];
     FSSpec dir;
@@ -174,7 +206,9 @@ static OSErr prepare(short source, short target, int index, Copy *copy)
     if (err) return err;
     if (info.fdType != f->type || info.fdCreator != f->creator || (info.fdFlags & 0x8000))
         return paramErr;
-    err = FSMakeFSSpec(target, kRoot, f->folder, &dir);
+    copy->src_flags = info.fdFlags;
+    long dir_base = f->folder_base == kFolderSystem ? t->system : kRoot;
+    err = FSMakeFSSpec(t->volume, dir_base, f->folder, &dir);
     FSRef parent, existing;
     if (!err) err = FSpMakeFSRef(&dir, &parent);
     if (err) return err;
@@ -195,13 +229,13 @@ static OSErr prepare(short source, short target, int index, Copy *copy)
     }
     if (err != fnfErr) return err;
     CInfoPBRec pb = {0};
-    pb.dirInfo.ioVRefNum = target;
+    pb.dirInfo.ioVRefNum = t->volume;
     pb.dirInfo.ioDrDirID = dir.parID;
     pb.dirInfo.ioNamePtr = dir.name;
     err = PBGetCatInfoSync(&pb);
     if (err) return err;
     if (!(pb.dirInfo.ioFlAttrib & 0x10)) return dirNFErr;
-    copy->temp.vRefNum = target;
+    copy->temp.vRefNum = t->volume;
     copy->temp.parID = pb.dirInfo.ioDrDirID;
     return noErr;
 }
@@ -230,40 +264,60 @@ static OSErr create_stage(Copy *copy, int index, OSType creator, OSType type)
     return err;
 }
 
-static OSErr publish(Copy *copy)
+static OSErr publish(Copy *copy, Boolean clear_inited)
 {
     FInfo info;
     OSErr err = FSpGetFInfo(&copy->temp, &info);
-    if (!err) { info.fdFlags &= ~0x4000; err = FSpSetFInfo(&copy->temp, &info); }
+    if (!err) {
+        if (clear_inited) {
+            info.fdFlags = (SInt16)(copy->src_flags & ~(0x0100 | 0x4000));
+            info.fdLocation.h = 0;
+            info.fdLocation.v = 0;
+        } else {
+            info.fdFlags &= ~0x4000;
+        }
+        err = FSpSetFInfo(&copy->temp, &info);
+    }
     FSRef final;
     if (!err) err = FSRenameUnicode(&copy->own, copy->length, copy->name, 0, &final);
     if (!err) { copy->own = final; copy->staged = false; }
     return err;
 }
 
-static const char *marker_text(Boolean app) { return app ? "SS93-v1 app=1" : "SS93-v1 app=0"; }
+static const char *marker_text(Boolean app, Boolean gt_preinstalled)
+{
+    if (app && gt_preinstalled)
+        return "SHEEPSTATION-OS-RECEIPT/1\rOS=9.3\rAPP=1\rGT_PREINSTALLED=1\r";
+    if (app)
+        return "SHEEPSTATION-OS-RECEIPT/1\rOS=9.3\rAPP=1\rGT_PREINSTALLED=0\r";
+    if (gt_preinstalled)
+        return "SHEEPSTATION-OS-RECEIPT/1\rOS=9.3\rAPP=0\rGT_PREINSTALLED=1\r";
+    return "SHEEPSTATION-OS-RECEIPT/1\rOS=9.3\rAPP=0\rGT_PREINSTALLED=0\r";
+}
 
-/* The marker records the selected app, not wallpaper or startup success. It is
- * never updated in place, and unknown contents or another selection conflict. */
-static OSErr check_marker(FSSpec *file, Boolean app)
+/* The receipt records selected optional payloads. It is never updated in place,
+ * and unknown contents or another selection conflict. */
+static OSErr check_marker(FSSpec *file, Boolean app, Boolean gt_preinstalled)
 {
     FInfo info;
+    const char *expected_text = marker_text(app, gt_preinstalled);
     OSErr err = FSpGetFInfo(file, &info);
-    if (!err && (info.fdType != 'TEXT' || info.fdCreator != 'SS93' ||
-                 (info.fdFlags & 0x8000))) err = dupFNErr;
+    if (!err && (info.fdType != 'TEXT' || info.fdCreator != 'SSOS' ||
+                 info.fdFlags != 0)) err = dupFNErr;
     for (int resource = 0; resource < 2 && !err; ++resource) {
         short ref;
         err = resource ? FSpOpenRF(file, fsRdPerm, &ref) : FSpOpenDF(file, fsRdPerm, &ref);
         if (err) break;
         long length;
         err = GetEOF(ref, &length);
-        long expected = resource ? 0 : strlen(marker_text(app));
+        long expected = resource ? 0 : (long)strlen(expected_text);
         if (!err && length != expected) err = dupFNErr;
         if (!err && !resource) {
-            char data[32];
+            char data[80];
             long actual = expected;
-            err = FSRead(ref, &actual, data);
-            if (!err && (actual != expected || memcmp(data, marker_text(app), expected))) err = dupFNErr;
+            if ((size_t)expected > sizeof data) err = paramErr;
+            if (!err) err = FSRead(ref, &actual, data);
+            if (!err && (actual != expected || memcmp(data, expected_text, (size_t)expected))) err = dupFNErr;
         }
         OSErr close = FSClose(ref);
         if (!err) err = close;
@@ -271,13 +325,13 @@ static OSErr check_marker(FSSpec *file, Boolean app)
     return err;
 }
 
-static OSErr prepare_marker(Target *target, Boolean app, Copy *copy)
+static OSErr prepare_marker(Target *target, Boolean app, Boolean gt_preinstalled, Copy *copy)
 {
     FSSpec final;
     OSErr err = FSMakeFSSpec(target->volume, target->system,
-                            "\p:Preferences:SheepStation 9.3 Install", &final);
+                            "\p:Preferences:SheepStation OS Receipt", &final);
     if (!err) {
-        err = check_marker(&final, app);
+        err = check_marker(&final, app, gt_preinstalled);
         if (!err) copy->adopted = true;
         return err;
     }
@@ -288,23 +342,32 @@ static OSErr prepare_marker(Target *target, Boolean app, Copy *copy)
     return noErr;
 }
 
-static OSErr write_marker(Copy *copy, Boolean app)
+static OSErr write_marker(Copy *copy, Boolean app, Boolean gt_preinstalled)
 {
-    OSErr err = create_stage(copy, kFiles, 'SS93', 'TEXT');
+    const char *expected_text = marker_text(app, gt_preinstalled);
+    OSErr err = create_stage(copy, kFiles, 'SSOS', 'TEXT');
     short ref;
     if (!err) {
         err = FSpOpenDF(&copy->temp, fsRdWrPerm, &ref);
         if (!err) {
-            long length = strlen(marker_text(app)), actual = length;
-            err = FSWrite(ref, &actual, marker_text(app));
+            long length = (long)strlen(expected_text), actual = length;
+            err = FSWrite(ref, &actual, (void *)expected_text);
             if (!err && actual != length) err = ioErr;
             OSErr close = FSClose(ref);
             if (!err) err = close;
         }
     }
-    if (!err) err = check_marker(&copy->temp, app);
+    if (!err) {
+        FInfo info;
+        err = FSpGetFInfo(&copy->temp, &info);
+        if (!err) {
+            info.fdFlags = 0;
+            err = FSpSetFInfo(&copy->temp, &info);
+        }
+    }
+    if (!err) err = check_marker(&copy->temp, app, gt_preinstalled);
     if (!err) err = FlushVol(NULL, copy->temp.vRefNum);
-    if (!err) err = publish(copy);
+    if (!err) err = publish(copy, false);
     if (!err) err = FlushVol(NULL, copy->temp.vRefNum);
     return err;
 }
@@ -364,36 +427,53 @@ static void request_finder_restart(void)
 int main(void)
 {
     gt_init_toolbox();
-    FSSpec disc;
-    Target t = {0};
-    if (!gt_host_present() || gt_document_beside_me("\pStartupScreen", &disc) ||
-        !find_target(disc.vRefNum, &t)) {
-        gt_alert(kAlertStopAlert, "\pNo eligible Mac OS 9.2.2 installation found.",
-                "\pStart from the universal Mac OS 9.2.2 CD in SheepStation. Finish Mac OS Install on a single hard disk, then open this installer from the 9.3 disc.");
+    if (!gt_host_present() || !gt_query_machine_enhanced()) {
+        gt_alert(kAlertStopAlert,
+                 "\pSheepStation OS 9.3 requires an Enhanced Mac.",
+                 "\pThis Mac is configured as Faithful, so OS 9.3 cannot be installed here. "
+                 "Use \"Clone & Upgrade to OS 9.3...\" in SheepStation instead.");
         return 0;
     }
-    int count;
-    Boolean wallpaper;
-    if (!choose_install(&t, &count, &wallpaper)) return 0;
+
+    FSSpec disc;
+    Target t = {0};
+    if (gt_document_beside_me("\pStartupScreen", &disc) ||
+        !find_target(disc.vRefNum, &t)) {
+        gt_alert(kAlertStopAlert, "\pNo eligible Mac OS 9.2.2 installation found.",
+                "\pStart from the universal Mac OS 9.2.2 CD in SheepStation. Finish Mac OS Install on a single hard disk, then open this installer from the SheepStation disc.");
+        return 0;
+    }
+    Boolean app = false;
+    Boolean wallpaper = false;
+    Boolean gt_preinstall = false;
+    if (!choose_install(&t, &app, &wallpaper, &gt_preinstall)) return 0;
+
+    Boolean selected[kFiles];
+    for (int i = 0; i < kFiles; ++i) {
+        if (i < kCoreFiles) selected[i] = true;
+        else if (i == kAppIndex) selected[i] = app;
+        else selected[i] = gt_preinstall;
+    }
+
     Copy copies[kFiles] = {0};
     Copy marker = {0};
     Boolean wrote = false;
-    Boolean app = count == kFiles;
-    OSErr err = prepare_marker(&t, app, &marker);
-    const char *name = "System Folder:Preferences:SheepStation 9.3 Install";
+    OSErr err = prepare_marker(&t, app, gt_preinstall, &marker);
+    const char *name = "System Folder:Preferences:SheepStation OS Receipt";
     const char *action = "check";
-    for (int i = 0; i < count && !err; ++i) {
+    for (int i = 0; i < kFiles && !err; ++i) {
+        if (!selected[i]) continue;
         name = files[i].name;
-        err = prepare(disc.vRefNum, t.volume, i, &copies[i]);
+        err = prepare(disc.vRefNum, &t, i, &copies[i]);
     }
 
     /* Publish only after both forks of every selection have been read back.
      * An FSRef follows the exact file we created, even across a rename. */
     if (!err) action = "copy";
-    for (int i = 0; i < count && !err; ++i) {
+    for (int i = 0; i < kFiles && !err; ++i) {
         Copy *c = &copies[i];
+        if (!selected[i] || c->adopted) continue;
         name = files[i].name;
-        if (c->adopted) continue;
         err = create_stage(c, i, files[i].creator, files[i].type);
         if (!err || c->staged) wrote = true;
         if (err) break;
@@ -402,26 +482,29 @@ int main(void)
     }
     if (!err) err = FlushVol(NULL, t.volume);
     if (!err) action = "rename";
-    for (int step = 0; step < count && !err; ++step) {
-        /* About is the default-package completion marker: publish it last,
-         * after the optional app, and durably order each publication. */
-        int i = step == count - 1 ? 2 : (step >= 2 ? step + 1 : step);
+    /* Publish non-About selected items first, then About last before the receipt. */
+    for (int i = 0; i < kFiles && !err; ++i) {
         Copy *c = &copies[i];
-        if (c->adopted) continue;
+        if (i == kAboutIndex || !selected[i] || c->adopted) continue;
         name = files[i].name;
-        err = publish(c);
+        err = publish(c, files[i].clear_inited);
+        if (!err) err = FlushVol(NULL, t.volume);
+    }
+    if (!err && selected[kAboutIndex] && !copies[kAboutIndex].adopted) {
+        name = files[kAboutIndex].name;
+        err = publish(&copies[kAboutIndex], files[kAboutIndex].clear_inited);
         if (!err) err = FlushVol(NULL, t.volume);
     }
     if (!err) err = FlushVol(NULL, t.volume);
     if (!err && !marker.adopted) {
         action = "record completion for";
-        name = "System Folder:Preferences:SheepStation 9.3 Install";
+        name = "System Folder:Preferences:SheepStation OS Receipt";
         wrote = true;
-        err = write_marker(&marker, app);
+        err = write_marker(&marker, app, gt_preinstall);
     }
     if (err) {
         Boolean clean = true;
-        for (int i = 0; i < count; ++i)
+        for (int i = 0; i < kFiles; ++i)
             if (copies[i].staged && FSDeleteObject(&copies[i].own)) clean = false;
         if (marker.staged && FSDeleteObject(&marker.own)) clean = false;
         if (wrote && FlushVol(NULL, t.volume)) clean = false;
@@ -443,7 +526,9 @@ int main(void)
         gt_alert(kAlertCautionAlert, "\pSheepStation OS 9.3 is installed.",
                  "\pChoose the hard disk in the Startup Disk control panel before restarting.");
     } else if (gt_confirm("\pSheepStation OS 9.3 is installed.",
-                          "\pYour hard disk is selected for startup. Leave both discs in place until the desktop appears.",
+                          gt_preinstall
+                              ? "\pYour hard disk is selected for startup with Guest Tools pre-installed. Leave both discs in place until the desktop appears, then run Certificate, Time Zone, or Printer if needed."
+                              : "\pYour hard disk is selected for startup. Leave both discs in place until the desktop appears.",
                           "\pRestart", "\pLater")) request_finder_restart();
     return 0;
 }

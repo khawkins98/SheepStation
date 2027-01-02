@@ -24,9 +24,10 @@ from sheeplib import media, preformat
 from sse2e.os93_guest_receipt import verify_install
 
 CD = "Mac OS 9.2.2"
-DISC = "SheepStation 9.3"
+DISC = "SheepStation"
 INSTALLER = "Install SheepStation OS 9.3"
 ABOUT = "About SheepStation OS 9.3"
+GT_PREINSTALL_LABEL = "Pre-install Guest Tools (Pointer, Hibernate, Webcam, Settings, Dock)"
 READY = "[READY] desktop settled"
 APPLE_EJECT = "[OS93] Apple CD eject drive=4 result=0"
 GUEST_EJECT = "[ATAPI-MEDIA] guest-ejected"
@@ -166,7 +167,7 @@ class Desktop:
         return snap
 
     def close_windows(self, target):
-        allowed = (CD, DISC, target, "Applications (Mac OS 9)")
+        allowed = (CD, DISC, target, "Applications (Mac OS 9)", "OS Upgrades")
         closing = None
         for _ in range(6):
             snap = self.finder()
@@ -214,9 +215,17 @@ class Desktop:
                 require_front_window=dialog is None, attempts=2, timeout=12,
                 alive=lambda: self.proc.poll() is None))
 
-    def install_apple(self):
+    def install_apple(self, target=None):
         snap = self.finder()
-        require(snap.front_window().title == CD, "installer CD not in front")
+        front = snap.front_window()
+        if not front or front.title != CD:
+            require(front and front.title in (CD, DISC), "installer CD not in front")
+            if target is not None:
+                self.close_windows(target)
+                self.open_item(CD)
+                snap = self.finder()
+                front = snap.front_window()
+        require(front and front.title == CD, "installer CD not in front")
         uidump.sync_guest_geometry(self.console, snap)
         self.guard.action(lambda: apple.finder_open_and_wait(
             self.console, self.ui, self.proc, "Mac OS Install", window_title="Install Macintosh Software"))
@@ -228,12 +237,12 @@ class Desktop:
         require(result.get("quitFinderUtc"), "Mac OS Install did not return to Finder")
         self.capture("apple-quit")
 
-    def button(self, label, name, *, title=None, contains=None, kind="button"):
+    def button(self, label, name, *, title=None, contains=None, kind="button", signature_hex="53533933"):
         deadline = time.monotonic() + 16
         while time.monotonic() < deadline:
             snap = self.snapshot()
             owner, win = snap.foreground_process, snap.front_window()
-            if (owner and owner.signature_hex == "53533933" and owner.type_hex == "4150504c"
+            if (owner and owner.signature_hex == signature_hex and owner.type_hex == "4150504c"
                     and win and (title is None or win.title == title)
                     and any(it.text == label and it.enabled for it in win.items)
                     and (contains is None or any(contains in it.text for it in win.items))):
@@ -244,7 +253,45 @@ class Desktop:
             time.sleep(0.3)
         raise RuntimeError(f"installer never offered {label}\n{snap.render()}")
 
-    def install_upgrade(self, image, fresh, *, cancel_first=False, include_app=True):
+    def open_setup_mode2(self):
+        with uidump.foreground_snapshots():
+            deadline = time.monotonic() + 16
+            snap = None
+            while time.monotonic() < deadline:
+                cand = self.guard.action(lambda: uidump.snapshot(self.ui, timeout=6))
+                front = cand.front_window()
+                if uidump.qualified_finder_owner(cand) and front is not None and front.title == DISC:
+                    snap = cand
+                    break
+                time.sleep(0.25)
+            require(snap is not None, f"expected {DISC!r} window in front before opening SheepStation Setup")
+
+            def _confirm_owner():
+                check = uidump.retry_unavailable(self.ui, timeout=5)
+                require(uidump.qualified_finder_owner(check), "keyboard owner left Finder before opening SheepStation Setup")
+
+            self.guard.action(lambda: uidump.finder_open(
+                self.console, "SheepStation Setup", before_open=_confirm_owner
+            ))
+        # Mode 2 in SheepStation Setup (creator NSGT = 0x4e534754) asks to launch Install SheepStation OS.
+        self.button("Install OS 9.3...", "mode2-confirm", signature_hex="4e534754")
+
+    def _assert_checkbox(self, label, *, checked, title=INSTALLER):
+        deadline = time.monotonic() + 16
+        while time.monotonic() < deadline:
+            snap = self.snapshot()
+            owner, win = snap.foreground_process, snap.front_window()
+            if (owner and owner.signature_hex == "53533933" and owner.type_hex == "4150504c"
+                    and win and win.title == title):
+                matches = [it for it in win.items if it.text == label and it.type == "checkbox" and it.enabled]
+                if matches:
+                    require(bool(matches[0].value) is bool(checked),
+                            f"expected checkbox {label!r} checked={checked}, got value={matches[0].value!r}")
+                    return
+            time.sleep(0.3)
+        raise RuntimeError(f"installer never offered checkbox {label!r}\n{snap.render()}")
+
+    def install_upgrade(self, image, fresh, *, cancel_first=False, include_app=True, gt_preinstall=False):
         text = self.wait("[DISK-CLASSIC] MOUNTED", 40)
         require(selected_cd(text), "setup did not start from the Apple CD on unit 1")
         status = self.guard.action(self.client.volume_list).by_path(str(image))
@@ -258,12 +305,12 @@ class Desktop:
         print("Mounted", names, flush=True)
         self.capture("two-discs")
         if fresh:
-            self.install_apple()
+            self.install_apple(target)
         self.close_windows(target)
         self.open_item(DISC)
         self.capture("companion")
         require(not session.reset_ack_count(self.log()), "unexpected restart before upgrade")
-        self.open_item("Install", DISC, dialog=INSTALLER)
+        self.open_setup_mode2()
         if cancel_first:
             self.button("Cancel", "cancel", title=INSTALLER, contains="One-way upgrade")
             deadline = time.monotonic() + 15
@@ -272,10 +319,15 @@ class Desktop:
                 time.sleep(.25)
             self.close_windows(target)
             self.open_item(DISC)
-            self.open_item("Install", DISC, dialog=INSTALLER)
+            self.open_setup_mode2()
             require(not session.reset_ack_count(self.log()), "Cancel restarted the Mac")
         if not include_app:
             self.button("Also install SheepBatchImage", "uncheck-app", title=INSTALLER, kind="checkbox")
+        if gt_preinstall:
+            self._assert_checkbox(GT_PREINSTALL_LABEL, checked=True, title=INSTALLER)
+        else:
+            self.button(GT_PREINSTALL_LABEL, "uncheck-gt", title=INSTALLER, kind="checkbox")
+            self._assert_checkbox(GT_PREINSTALL_LABEL, checked=False, title=INSTALLER)
         self.button("Install", "install", title=INSTALLER, contains="One-way upgrade")
         self.button("Restart", "restart")
         deadline = time.monotonic() + 30
@@ -436,10 +488,10 @@ def boot(path, native, target, *, iso=None, image=None, occupied=None, display="
         write_json(path / "boot-proof.json", result)
 
 
-def verify_files(path, target, catalog):
+def verify_files(path, target, catalog, *, include_app=True, gt_preinstalled=False):
     # Shutdown is authenticated by boot() before inspecting the stopped disk.
     # Neither a desktop nor a partial copy is sufficient for a lane PASS.
-    result = verify_install(target, catalog)
+    result = verify_install(target, catalog, include_app=include_app, gt_preinstalled=gt_preinstalled)
     proof = json.loads((path / "boot-proof.json").read_text())
     require(result["partition"] == proof["partition"], "installed files are on a different partition")
     write_json(path / "files.json", result)
@@ -447,12 +499,12 @@ def verify_files(path, target, catalog):
           f"guest_resets={proof['guest_resets']} powerdowns={proof['powerdowns']}", flush=True)
 
 
-def verify_cold_starts(root, native, target, iso, catalog, name, display):
+def verify_cold_starts(root, native, target, iso, catalog, name, display, *, gt_preinstalled=False):
     for lane, optical in (("cold", None), ("occupied", iso)):
         with boot(root / lane, native, target, occupied=optical, display=display) as guest:
             guest.desktop(name)
             guest.run_app(name)
-        verify_files(root / lane, target, catalog)
+        verify_files(root / lane, target, catalog, gt_preinstalled=gt_preinstalled)
 
 
 def main():
@@ -462,6 +514,7 @@ def main():
     parser.add_argument("--out", type=Path, required=True, help="new directory for private evidence")
     parser.add_argument("--existing", type=Path, help="clone a stopped 9.2.2 image and skip Apple install")
     parser.add_argument("--display", choices=("sheepstation", "rage128"), default="sheepstation")
+    parser.add_argument("--gt-preinstall", action="store_true", help="keep Pre-install Guest Tools checked")
     args = parser.parse_args()
     root = args.out.resolve()
     if not native_nvram.wrapped():
@@ -485,12 +538,13 @@ def main():
     else:
         preformat.build(iso, target, 4 * 1024**3)
     with boot(root / "install", native, target, iso=iso, image=image, display=args.display) as guest:
-        name = guest.install_upgrade(image, not args.existing)
+        name = guest.install_upgrade(image, not args.existing, gt_preinstall=args.gt_preinstall)
         guest.desktop(name, fresh=not args.existing)
         guest.eject(image)
     require(digest(image) == pin["image_sha256"], "companion changed")
-    verify_files(root / "install", target, catalog)
-    verify_cold_starts(root, native, target, iso, catalog, name, args.display)
+    verify_files(root / "install", target, catalog, gt_preinstalled=args.gt_preinstall)
+    verify_cold_starts(root, native, target, iso, catalog, name, args.display,
+                       gt_preinstalled=args.gt_preinstall)
     print(f"PASS one guest restart, empty and occupied optical cold boots, installed app and files in {root}")
     return 0
 

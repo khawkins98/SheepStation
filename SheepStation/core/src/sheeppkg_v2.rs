@@ -40,12 +40,40 @@ pub const SHEEPSTATION_OS_PACKAGE_ID: &str = "org.sheepstation.os";
 pub const SHEEPBATCHIMAGE_PACKAGE_ID: &str = "org.sheepstation.sheepbatchimage";
 pub const SHEEPBATCHIMAGE_FILE_TYPE: &str = "APPL";
 pub const SHEEPBATCHIMAGE_CREATOR: &str = "SbI1";
-pub const SHEEPBATCHIMAGE_APPS_REV: &str = "74e1d2086edd34e6e11198faa9aed351c8725c3d";
 pub const SHEEPBATCHIMAGE_PEF_SHA256: &str =
     "6d62fd93f1874f48a6202788b304273960203fe52c7b7ff9f6e7df54151da2f9";
 pub const SHEEPBATCHIMAGE_RESOURCE_SHA256: &str =
     "fb42566898c00f61d6d623558935bf839076e7307f051251a755852298e3e955";
+pub const SHEEPSTATION_APPS_DISC_LOCK_JSON: &str =
+    include_str!("../../../SheepShaver/tools/guest-tools/sheepstation-apps-disc.lock.json");
 pub const GUEST_TOOLS_V14_LOCK_COMMIT: &str = "c53454be6d9624bb30b78d9287f87d08b438ad9e";
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct DiscAppPin {
+    pub package_id: String,
+    pub name: String,
+    pub install_path: String,
+    pub source_commit: String,
+    pub file_type: String,
+    pub creator: String,
+    pub pef_sha256: String,
+    pub resource_sha256: String,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct SheepStationAppsDiscLock {
+    pub schema: String,
+    pub version: u32,
+    pub content_sha256: String,
+    pub repository: String,
+    pub commit: String,
+    pub disc_apps: std::collections::BTreeMap<String, DiscAppPin>,
+}
+
+pub fn sheepstation_apps_disc_lock() -> Result<SheepStationAppsDiscLock, String> {
+    serde_json::from_str(SHEEPSTATION_APPS_DISC_LOCK_JSON)
+        .map_err(|e| format!("invalid sheepstation-apps-disc.lock.json: {e}"))
+}
 pub const OS_VERSION_9_2_2: &str = "9.2.2";
 pub const MAX_PACKAGE_MEDIA_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_MANIFEST_BYTES: usize = 256 * 1024;
@@ -1300,7 +1328,7 @@ pub(crate) fn os_version_of(
 }
 
 /// Refuse a Mac that was never a Mac OS 9.2.2 NewWorld install.
-pub(crate) fn require_upgrade_baseline(profile: &VmProfile) -> Result<(), String> {
+pub fn require_upgrade_baseline(profile: &VmProfile) -> Result<(), String> {
     if !profile.is_installed_newworld() {
         return Err("SheepStation Upgrade Disc requires an installed NewWorld Mac".into());
     }
@@ -4328,5 +4356,18 @@ mod tests {
             &sealed,
         )
         .is_err());
+    }
+
+    #[test]
+    fn sheepstation_apps_disc_lock_matches_sheepbatchimage_pins() {
+        let lock = sheepstation_apps_disc_lock().unwrap();
+        assert_eq!(lock.schema, "sheepstation-guest-apps-lock/1");
+        assert_eq!(lock.commit.len(), 40);
+        let sbi = lock.disc_apps.get("sheepbatchimage").unwrap();
+        assert_eq!(sbi.package_id, SHEEPBATCHIMAGE_PACKAGE_ID);
+        assert_eq!(sbi.file_type, SHEEPBATCHIMAGE_FILE_TYPE);
+        assert_eq!(sbi.creator, SHEEPBATCHIMAGE_CREATOR);
+        assert_eq!(sbi.pef_sha256, SHEEPBATCHIMAGE_PEF_SHA256);
+        assert_eq!(sbi.resource_sha256, SHEEPBATCHIMAGE_RESOURCE_SHA256);
     }
 }

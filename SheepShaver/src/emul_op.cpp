@@ -83,9 +83,13 @@ extern "C" volatile uint32_t ns_xlate_armed __attribute__((weak));
 #include "extfs_unit62_state.h"	// #3737: idle-time ExtFS admission (unit-tested)
 #include "unclassic_bridge.h"
 #include "mmio_bus.h"
+#include "newworld_bus_wiring.h"	// newworld_wake_guest
 #if defined(__APPLE__)
 #include "station_disk.h"
 extern uint64_t ns_station_ata_capacity(bool *);
+#ifdef USE_SDL_VIDEO
+#include "utils_macosx.h"
+#endif
 #endif
 #include "guest_settings_bridge.h"	// Issue #35: in-guest SheepStation Settings bridge
 #include "guest_agent_bridge.h"	// Issue #159: cooperative Guest Agent bridge over 0xfe67
@@ -1649,6 +1653,9 @@ static void e2e_emit_idle_signals(void)
 			fprintf(stderr, "[SYSV] osVersion=0x%04X (%d.%d.%d)\n",
 			        sv, (sv >> 8) & 0xf, (sv >> 4) & 0xf, sv & 0xf);
 			fflush(stderr);
+#if defined(__APPLE__) && defined(USE_SDL_VIDEO)
+			ns_macosx_notify_guest_os_version((sv >> 8) & 0xf, (sv >> 4) & 0xf, sv & 0xf);
+#endif
 			ns_boot_phase_mark("sysv_identified");
 			PkKtraceMark("SYSV");	// #2847 PK-1 item 6 (no-op unless NS_PK_KTRACE)
 			ns_guest_clock_milestone("SYSV");	// #1981: no-op unless NS_GUEST_CLOCK is armed
@@ -2326,6 +2333,47 @@ static void wp3_observe_shutdown_action(const ns_shutdown::Target &target, unsig
 	}
 }
 
+/* A host power request to a guest that sleeps, or that has just woken.
+ *
+ * WHY: Mac OS 9.2.2 does nothing with the Power key while it sleeps, and the press does not
+ * wake it. For 8 s after it wakes (480 Ticks) its Power-key handler discards one press,
+ * because on a real Mac that press is the one that woke it. This machine presses the key
+ * once per request, so a request in either state was lost: no dialog, and the Mac kept
+ * running. So wake the guest first, and press when it listens again.
+ *
+ * Bounds: returns true to keep the request pending, for at most 25 s after the request;
+ * then the key is pressed as before, whether the guest woke or not (a guest that did not
+ * enable USB remote wake cannot be woken here). Both times are guest time: that clock
+ * stands still while this process is stopped or the host sleeps. With the host's clock for
+ * the 25 s, such a stop used them up and the key came too early again.
+ * The sleep is read from the USB controller, so a guest without it is never held back.
+ * This sends no key and writes no guest memory. It does not cover a Power key that the
+ * user or the window's close box presses. */
+extern uint64_t vclk_guest_now_ns(void *);	// main_unix.cpp; the clock the USB controller uses
+static double s_power_wake_t = -1.0;	// start of the wait in guest time, -1 = no wait
+static bool power_request_waits_for_wake(void)
+{
+	static const uint64 settle_ns = 10000000000ull;	// the 8 s above, with a margin
+	static const double give_up_s = 25.0;
+	const bool awake = newworld_wake_guest(settle_ns);
+	const double now = vclk_guest_now_ns(NULL) * 1e-9;
+	if (!awake && s_power_wake_t < 0.0) {
+		s_power_wake_t = now;
+		fprintf(stderr, "[BOOT] host power request: guest sleeps or has just woken; "
+		        "waking it before the Power key\n");
+		fflush(stderr);
+	}
+	if (!awake && now - s_power_wake_t < give_up_s)
+		return true;
+	if (s_power_wake_t >= 0.0) {
+		fprintf(stderr, "[BOOT] host power request: guest %s after %.1f s\n",
+		        awake ? "ready" : "not ready", now - s_power_wake_t);
+		fflush(stderr);
+	}
+	s_power_wake_t = -1.0;
+	return false;
+}
+
 static void e2e_check_host_shutdown(void)
 {
 	enum {
@@ -2634,8 +2682,14 @@ static void e2e_check_host_shutdown(void)
 		keypath_accumulate();
 
 	if (s_shutdown_phase == PH_IDLE) {
+		if (!host_restart_requested && !host_shutdown_requested) {
+			s_power_wake_t = -1.0;	// a retired request must not shorten the next wait
+			return;	// a signal that lands now is for the next pass, or it would skip the wait
+		}
+		if (power_request_waits_for_wake())
+			return;
 		if (host_restart_requested) {
-			// Existing Restart precedence for coalesced bits, not last-wins.
+			// Both flags set means that Restart was asked for last (sigusr1_handler).
 			host_restart_requested = 0;
 			host_shutdown_requested = 0;
 			s_action_kind = 1;

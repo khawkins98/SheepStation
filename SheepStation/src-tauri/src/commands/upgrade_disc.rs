@@ -268,7 +268,7 @@ pub async fn preview_bundled_os93_upgrade(
             &selected_package_ids,
             resolve_bundle_dir_from_resource(resource_dir.as_deref()).as_deref(),
             has_suspended,
-            &staged_cache_dir().join("upgrade-disc-sealed"),
+            &staged_cache_dir().join("sheepstation-disc-sealed"),
         )
     })
     .await;
@@ -303,7 +303,7 @@ pub async fn install_bundled_os93_upgrade(
         let has_suspended = has_suspended_snapshot(&vm::vm_dir_for(&id))?;
         let bundle_dir = resolve_bundle_dir_from_resource(resource_dir.as_deref());
         let guest_tools_available = crate::commands::optical::load_guest_tools_bundle().is_ok();
-        let sealed_dir = staged_cache_dir().join("upgrade-disc-sealed");
+        let sealed_dir = staged_cache_dir().join("sheepstation-disc-sealed");
         let installed = install_bundled_os93_upgrade_impl(
             &id,
             selected_package_ids,

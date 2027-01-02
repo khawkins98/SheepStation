@@ -478,6 +478,8 @@ pub(crate) fn validate_newworld_env_vars(
         "NS_SILICONSHEEP_CONSOLE",
         "NS_CONSOLE_MANAGED",
         "NS_SDL_HIDE_WINDOW",
+        "NS_DOCK_NAME",
+        "NS_DOCK_OS",
         "NS_VNC_MACOS_MODIFIERS",
         "NS_CONSOLE_TRANSPORT",
         "NS_CONSOLE_OWNER_PID",
@@ -560,6 +562,8 @@ pub(crate) fn scrub_console_transport_env(command: &mut Command) {
         "NS_SILICONSHEEP_CONSOLE",
         "NS_SDL_HIDE_WINDOW",
         "NS_WINDOW_TITLE",
+        "NS_DOCK_NAME",
+        "NS_DOCK_OS",
         "NS_CONSOLE_TRANSPORT",
         "NS_GUEST_AGENT_ARM",
         "NS_GUEST_AGENT_NONCE",
@@ -568,6 +572,72 @@ pub(crate) fn scrub_console_transport_env(command: &mut Command) {
         "NS_UI_PROCESS_CENSUS_GUEST_FULL",
     ] {
         command.env_remove(key);
+    }
+}
+
+/// Effective OS label for UI surfaces (SDL3 window title and Dock icon): prefers
+/// an installed SheepStation OS upgrade (e.g. `SheepStation OS 9.3 Beta 1`) over
+/// `profile.os_version` (which stays `Mac OS 9.2.2` from Gestalt so admission and
+/// upgrade baseline checks remain intact).
+pub(crate) fn installed_os_label_for_profile(profile: &VmProfile, vm_dir: &Path) -> Option<String> {
+    if let Some(ver) = crate::commands::os93::installed_version_in(profile, vm_dir) {
+        return Some(format!("SheepStation OS {ver}"));
+    }
+    profile
+        .os_version
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+pub(crate) fn format_vm_window_title(os_label: Option<&str>, name: &str) -> String {
+    if let Some(os) = os_label.map(str::trim).filter(|s| !s.is_empty()) {
+        format!("{os} — {name}")
+    } else {
+        name.to_string()
+    }
+}
+
+pub(crate) fn vm_window_title_for_profile(
+    profile: &VmProfile,
+    vm_dir: &Path,
+    name_override: Option<&str>,
+) -> String {
+    let os_label = installed_os_label_for_profile(profile, vm_dir);
+    format_vm_window_title(os_label.as_deref(), name_override.unwrap_or(&profile.name))
+}
+
+/// Effective OS label for the guest process's macOS Dock icon: prefers an installed
+/// SheepStation OS upgrade (e.g. `SheepStation OS 9.3 Beta 1`) over `profile.os_version`
+/// (which still reads `Mac OS 9.2.2` from Gestalt under OS 9.3), falling back to the
+/// machine target before first boot.
+pub(crate) fn dock_os_version_for_profile(profile: &VmProfile, vm_dir: &Path) -> String {
+    if let Some(label) = installed_os_label_for_profile(profile, vm_dir) {
+        return label;
+    }
+    if profile.machine_target == "oldworld" {
+        "Mac OS 8".to_string()
+    } else {
+        "Mac OS 9".to_string()
+    }
+}
+
+pub(crate) fn apply_guest_dock_identity_env(
+    profile: &VmProfile,
+    vm_dir: &Path,
+    transport: vm::ConsoleTransport,
+    cmd: &mut Command,
+) {
+    cmd.env_remove("NS_DOCK_NAME").env_remove("NS_DOCK_OS");
+    match transport {
+        vm::ConsoleTransport::Sdl3 => {
+            let name = profile.name.trim();
+            if !name.is_empty() {
+                cmd.env("NS_DOCK_NAME", name);
+            }
+            cmd.env("NS_DOCK_OS", dock_os_version_for_profile(profile, vm_dir));
+        }
     }
 }
 
@@ -1003,6 +1073,7 @@ pub struct VmInspectorState {
 pub(crate) struct ThumbnailStopSignal {
     pub(crate) stopped: Arc<AtomicBool>,
     pub(crate) wake: Arc<(Mutex<bool>, Condvar)>,
+    pub(crate) transient_disk_attached: Arc<Mutex<Option<String>>>,
 }
 
 impl ThumbnailStopSignal {
@@ -1010,6 +1081,7 @@ impl ThumbnailStopSignal {
         Self {
             stopped: Arc::new(AtomicBool::new(false)),
             wake: Arc::new((Mutex::new(false), Condvar::new())),
+            transient_disk_attached: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -1099,6 +1171,26 @@ pub struct RunningVm {
     pub(crate) thumbnail_thread: Option<std::thread::JoinHandle<()>>,
     pub(crate) printer_watcher: Option<printer::VmWatcherGuard>,
     pub(crate) pending_restore_swap_guard: Option<snapshots::RestoredDiskSwapGuard>,
+}
+
+impl RunningVm {
+    pub(crate) fn set_transient_disk_attached(&self, path: Option<String>) {
+        if let Ok(mut guard) = self.thumbnail_stop.transient_disk_attached.lock() {
+            *guard = path;
+        }
+    }
+
+    pub(crate) fn transient_disk_attached(&self) -> Option<String> {
+        self.thumbnail_stop
+            .transient_disk_attached
+            .lock()
+            .ok()
+            .and_then(|guard| guard.clone())
+    }
+
+    pub(crate) fn has_transient_disk_attached(&self) -> bool {
+        self.os93_companion.is_some() || self.transient_disk_attached().is_some()
+    }
 }
 
 impl Drop for RunningVm {
@@ -3123,8 +3215,14 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
     software_update::recover_before_start(id, &storage_lock)?;
     package_install::recover_before_start(id, &storage_lock)?;
     // #3757: clear leftovers from interrupted teardown before the ROM can try to boot them.
-    let mut profile =
-        prune_session_optical_media(vm::prune_session_only_volumes_with_lock(id, &storage_lock)?)?;
+    // On snapshot Restore, skip pruning optical media so pre-launch retained `atapi0`
+    // state is resolved from the snapshot manifest rather than cleared here.
+    let pruned_volumes = vm::prune_session_only_volumes_with_lock(id, &storage_lock)?;
+    let mut profile = if restoring {
+        pruned_volumes
+    } else {
+        prune_session_optical_media(pruned_volumes)?
+    };
     // #2681: qualified typed admission replaces the former blanket legacy-only guard. An
     // unbound profile gets exactly that guard (any native namespace still refuses); a Mac
     // created with the native-NVRAM opt-in must present its own canonical device and
@@ -3181,6 +3279,21 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
     // Applies to every machine target; the NewWorld validator below repeats it for its
     // other entry points.
     reject_loader_env_vars(&resolved_env_vars)?;
+    let restore_atapi0_optical: Option<String> = if restoring {
+        let bundle_dir = resolved_env_vars
+            .get("NS_RESTORE_SNAPSHOT")
+            .ok_or("Missing NS_RESTORE_SNAPSHOT during restore")?;
+        let manifest = snapshots::load_manifest(Path::new(bundle_dir))?;
+        let fallback = profile
+            .runtime_optical_media
+            .as_deref()
+            .or(profile.installer_media.as_deref())
+            .map(Path::new);
+        snapshots::resolve_snapshot_atapi0_image(&vm::vm_dir_for(id), &manifest, fallback)?
+            .map(|p| p.to_string_lossy().into_owned())
+    } else {
+        None
+    };
     let mut rom_selection = None;
     if profile.machine_target == "newworld" {
         validate_newworld_env_vars(Some(&resolved_env_vars))?;
@@ -3298,7 +3411,6 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
         )?;
     }
     check_disk_not_in_use_by_ids(id, &profile, other_running_ids)?;
-    let installed_os = crate::commands::os93::installed_version(&profile);
     let os93_companion = crate::commands::os93::launch(
         &profile,
         rom_selection.as_ref().map(|(binding, _)| binding.family.as_str()),
@@ -3329,13 +3441,7 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
     vm::sync_profile_display_title(&profile)?;
     let vm_dir = vm::vm_dir_for(id);
     let console_transport = vm::effective_console_transport(&profile);
-    let initial_window_title = if let Some(version) = installed_os {
-        format!("SheepStation OS {version} - {}", profile.name)
-    } else if let Some(os) = profile.os_version.as_deref() {
-        format!("{} — {}", os, profile.name)
-    } else {
-        profile.name.clone()
-    };
+    let initial_window_title = vm_window_title_for_profile(&profile, &vm_dir, None);
 
     let mut guest_services = None;
     let managed_by_sheep = profile.machine_target == "newworld";
@@ -3390,10 +3496,12 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
                 .as_deref()
                 .ok_or("This New World Mac is missing its standalone system disk")?;
             if profile.boots_native_newworld_installer() {
-                let optical = profile
-                    .installer_media
-                    .as_deref()
-                    .ok_or("This New World Mac is missing its installer ISO")?;
+                let optical = if restoring {
+                    restore_atapi0_optical.as_deref()
+                } else {
+                    profile.installer_media.as_deref()
+                }
+                .ok_or("This New World Mac is missing its installer ISO")?;
                 let preflight = run_native_newworld_preflight(
                     Some(optical),
                     Some(system),
@@ -3421,8 +3529,14 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
             } else {
                 // Checking can survive an app quit just after target Finder.
                 // Keep the user's normal CD parked until setup releases the drive.
-                let optical = profile.runtime_optical_media.as_deref()
-                    .filter(|_| profile.os93_setup != Some(vm::Os93Setup::Checking));
+                let optical = if restoring {
+                    restore_atapi0_optical.as_deref()
+                } else {
+                    profile
+                        .runtime_optical_media
+                        .as_deref()
+                        .filter(|_| profile.os93_setup != Some(vm::Os93Setup::Checking))
+                };
                 let user_exchange = profile.exchange_disk.as_deref();
                 if let Some(exchange_path) = user_exchange {
                     require_exchange_disk_attachable_at_launch(&vm_dir, Path::new(exchange_path))?;
@@ -3503,7 +3617,12 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
                 .map_err(|detail| native_preflight_error("NewWorld preflight failed", detail))?;
             if let Some(partition) = profile.active_boot_partition {
                 let mut overlay = preflight.needs_driver_overlay;
-                if let Some(optical) = profile.runtime_optical_media.as_deref() {
+                let persistent_optical = if restoring {
+                    restore_atapi0_optical.as_deref()
+                } else {
+                    profile.runtime_optical_media.as_deref()
+                };
+                if let Some(optical) = persistent_optical {
                     let opt_preflight = run_native_newworld_preflight(
                         Some(optical),
                         None,
@@ -3522,7 +3641,7 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
                 build_newworld_persistent_boot_command_with_transport(
                     &emulator,
                     media,
-                    profile.runtime_optical_media.as_deref(),
+                    persistent_optical,
                     partition,
                     &vm_dir,
                     overlay,
@@ -3656,6 +3775,7 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
         &mut cmd,
     );
     apply_spare_mac_launch_isolation(&profile, &mut resolved_env_vars, &mut cmd);
+    apply_guest_dock_identity_env(&profile, &vm_dir, console_transport, &mut cmd);
     let env_vars = (!resolved_env_vars.is_empty()).then_some(resolved_env_vars);
 
     cmd.env_remove("NS_UNCLASSIC_DIR")
@@ -4171,6 +4291,18 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
     };
 
     let thumbnail_stop = ThumbnailStopSignal::new();
+    if env_vars
+        .as_ref()
+        .is_some_and(|v| v.get("NS_M18_DISK_CLASSIC_RO").is_some_and(|r| r == "1"))
+    {
+        if let Ok(mut guard) = thumbnail_stop.transient_disk_attached.lock() {
+            *guard = env_vars
+                .as_ref()
+                .and_then(|v| v.get("NS_M18_DISK_CLASSIC_IMAGE"))
+                .cloned()
+                .or_else(|| Some("hle_disk_0".to_string()));
+        }
+    }
     let (event_thread, thumbnail_thread) = if console_transport == vm::ConsoleTransport::Sdl3 {
         if let Some(app_for_sdl3) = app_for_sdl3_launch {
             let ev_thread = spawn_sdl3_event_thread(
@@ -6417,11 +6549,23 @@ pub fn refresh_running_vms_collecting(
     // the staged Guest Services disc. Stopped observers then see an empty optical drive.
     for (id, rv) in &removed {
         native_launcher::remove_launch_receipt(&vm::vm_dir_for(id));
+        let mac_dir = vm::vm_dir_for(id);
+        let pruned_res = vm::prune_session_only_volumes_with_lock(id, &rv._storage_lock)
+            .and_then(prune_session_optical_media);
+        if pruned_res.is_ok() {
+            let active_optical = vm::get_profile(id)
+                .ok()
+                .and_then(|p| p.runtime_optical_media)
+                .map(std::path::PathBuf::from);
+            snapshots::gc_snapshot_optical(
+                &snapshots::snapshots_root(&mac_dir),
+                active_optical.as_deref(),
+            );
+        }
         record_background_manifest_result(
             id,
             "prune session media",
-            vm::prune_session_only_volumes_with_lock(id, &rv._storage_lock)
-                .and_then(prune_session_optical_media),
+            pruned_res,
             inspector,
             None,
         );
@@ -7871,5 +8015,50 @@ mod sdl3_event_stream_tests {
         run_id.store(2, Ordering::Release);
         assert_eq!(claim_staged_guest_tools_attempt(true, &run_id, &attempted), Some(2));
         assert_eq!(claim_staged_guest_tools_attempt(true, &run_id, &attempted), None);
+    }
+
+    #[test]
+    fn guest_dock_identity_env_carries_vm_name_and_os_version() {
+        let dir = std::env::temp_dir().join(format!("ss-dock-env-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let mut profile: VmProfile = serde_json::from_value(serde_json::json!({
+            "id": "mac-dock",
+            "name": "Workstation 9.2.2",
+            "rom_path": "",
+            "ram_mb": 256,
+            "disk_paths": [],
+            "cd_path": "",
+            "screen": "win/800/600",
+            "machine_target": "newworld",
+            "os_version": "Mac OS 9.2.2"
+        }))
+        .unwrap();
+
+        let mut cmd = Command::new("/usr/bin/true");
+        apply_guest_dock_identity_env(&profile, &dir, vm::ConsoleTransport::Sdl3, &mut cmd);
+        let envs: HashMap<String, Option<String>> = cmd
+            .get_envs()
+            .map(|(k, v)| (k.to_string_lossy().into_owned(), v.map(|val| val.to_string_lossy().into_owned())))
+            .collect();
+        assert_eq!(envs.get("NS_DOCK_NAME").and_then(|v| v.as_deref()), Some("Workstation 9.2.2"));
+        assert_eq!(envs.get("NS_DOCK_OS").and_then(|v| v.as_deref()), Some("Mac OS 9.2.2"));
+
+        // Before first boot, fall back to machine target family.
+        profile.os_version = None;
+        profile.machine_target = "oldworld".into();
+        assert_eq!(dock_os_version_for_profile(&profile, &dir), "Mac OS 8");
+        profile.machine_target = "newworld".into();
+        assert_eq!(dock_os_version_for_profile(&profile, &dir), "Mac OS 9");
+
+        // Launcher-owned guard rejects caller-forged NS_DOCK_NAME / NS_DOCK_OS.
+        for key in ["NS_DOCK_NAME", "NS_DOCK_OS"] {
+            let mut vars = HashMap::new();
+            vars.insert(key.to_string(), "forged".to_string());
+            assert!(
+                validate_newworld_env_vars(Some(&vars)).is_err(),
+                "{key} must be reserved in LAUNCHER_OWNED"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
