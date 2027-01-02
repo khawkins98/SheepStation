@@ -596,12 +596,13 @@ and `NS_ADB_KEY_TRACE=1` to each packaged launch. `[input] VNC key down/up ... m
 show whether the host sent Command's key-up; `[KEYPATH] pre-press/at-key-up KeyMap=...` shows
 what the guest's KeyMap held at the press (Command is byte 6, `0x80`). The 9.2.2 golden arm
 routes keys through the NewWorld bridge's hardware ring once `[ADB-BRIDGE] HLE input enabled`
-is logged. The legacy ring is used before the bridge is ready and on OldWorld. Both rings hold
+is logged; keys pressed before that wait in the same ring. The legacy ring is used on Macs
+without the bridge (OldWorld, New Classic). Both rings hold
 63 events, and since [#2502](https://github.com/khawkins98/NewSheep/issues/2502) neither drops a key-up: one that finds the ring full is owed and
 queued as soon as the guest takes a slot, and only key-downs are refused (`overflow=N`). The
 exit lines `[ADB-KEY] summary` (hardware) and `[ADB-HLE-KEY] summary` (legacy) report
 `deferred_up`, `flushed_up`, `coalesced_up` and `owed_up`. The hardware line also reports
-`reset_lost_up`, the key-ups discarded by a bridge mode change. Both print at exit whenever
+`reset_lost_up`, the key-ups discarded by a Restart or a restored session. Both print at exit whenever
 their ring was used, with or without these flags. A zero there does not show that the guest's
 driver processed every delivered key.
 

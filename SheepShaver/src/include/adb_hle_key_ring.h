@@ -11,10 +11,9 @@
  *
  *  Plain terms: a lost key-UP leaves the guest believing the key is still held; #2502
  *  showed that a held Command turns the harness Power key into the ROM MicroBug prompt.
- *  Scope: this ring carries keys only while the NewWorld ADB bridge is NOT ready (early
- *  boot) and on paths without the bridge (OldWorld). Once `[ADB-BRIDGE] HLE input
- *  enabled` is logged, keys use the separate, already-locked hardware ring in adb.cpp, so
- *  this fix is not the explanation for #2502's golden-arm stall.
+ *  Scope: this ring carries keys only on paths without the NewWorld ADB bridge (OldWorld,
+ *  New Classic). With the bridge, keys use the separate, already-locked hardware ring in
+ *  adb.cpp from power-on, so this fix is not the explanation for #2502's golden-arm stall.
  *
  *  Contract: this header is the data structure only. The caller serialises every call
  *  with the same lock (adb.cpp uses its existing mouse_lock, as the #334 hardware-mode

@@ -108,8 +108,11 @@ static uint8 key_reg_3[2] = {0x62, 0x05};	// Keyboard ADB register 3
 
 static uint8 m_keyboard_type = 0x05;
 
-// ADB mouse motion lock (for platforms that use separate input thread)
-static B2_mutex *mouse_lock;
+// ADB mouse motion lock (for platforms that use separate input thread).
+// Atomic because the RPC thread runs before ADBInit() makes the lock: until then the input
+// functions below find none and drop what comes. ADBInit() stores it last, so whoever sees
+// the lock also sees everything that bring-up and ADBInit() set before it.
+static std::atomic<B2_mutex *> mouse_lock{nullptr};
 
 // #334: machine-layer ADB input queue. This stays separate from the historical
 // HLE buffers above so hardware mode has exactly one consumer. The input producer
@@ -118,6 +121,16 @@ static B2_mutex *mouse_lock;
 // against QEMU hw/input/adb-{mouse,kbd}.c at
 // de5d8bfd6105d3dd3ae668df9762df244a6d1506 (behavioral reference; no code imported).
 static bool hw_input_mode = false;
+/* True on a NewWorld Mac with the ADB bridge: Mac OS takes keys and buttons there by polling
+ * (Talk R0), once it has set up ADB. Until then they wait in the hardware queues, and nothing
+ * may raise INTFLAG_ADB. WHY: no code in such a Mac reads that flag (the level-1 handler that
+ * calls ADBInterrupt() is not installed, see NS_M18_NW_NO_CLASSIC_VIAINT in rom_patches.cpp),
+ * but the external interrupt it makes does reach the ROM, and one that comes while the ROM sets
+ * up ADB stops the start for good: a key or click about 3 s after the start left the screen
+ * black. Not proved: which answer the ROM then waits for. OldWorld, New Classic and
+ * NS_M18_ADB_HLE_BRIDGE=0 keep the interrupt: they read the flag, or have no polling to wait
+ * for. Set at bring-up, which comes before ADBInit(); earlier input is dropped (mouse_lock). */
+static bool adb_input_polled = false;
 static int hw_mouse_dx = 0, hw_mouse_dy = 0;
 static int hw_guest_x = 0, hw_guest_y = 0;
 static bool hw_guest_valid = false;
@@ -833,8 +846,6 @@ void ADBInit(void)
     const char *phase = getenv("NS_INPUT_PHASE_RUN");
     ns_phase_enabled = phase && strlen(phase)==32 &&
         strspn(phase, "0123456789abcdef")==32;
-	mouse_lock = B2_create_mutex();
-    ns_phase_live = mouse_lock != NULL;
 	(void)hw_key_trace_enabled();
 	adb_mouse_button_queue_reset(&hw_mouse_button_queue);
 	m_keyboard_type = (uint8)PrefsFindInt32("keyboardtype");
@@ -842,6 +853,9 @@ void ADBInit(void)
 	hle_mouse_r3_seen = false;
 	hle_key_r3_seen = false;
 	hle_input_bridge_ready = false;
+	B2_mutex *const lock = B2_create_mutex();
+	ns_phase_live = lock != NULL;
+	mouse_lock = lock;	// last: from here on other threads may bring input
 }
 
 
@@ -1131,6 +1145,8 @@ static void ns_adb_mm_trace(const char *branch, int x, int y)
 
 void ADBMouseMoved(int x, int y)
 {
+	if (!mouse_lock)
+		return;
 	B2_lock_mutex(mouse_lock);
 	if (hw_input_mode) {
 		if (relative_mouse) {
@@ -1156,6 +1172,12 @@ void ADBMouseMoved(int x, int y)
 		B2_unlock_mutex(mouse_lock);
 		return;
 	}
+	if (adb_input_polled) {
+		// Mac OS has no pointer yet. As on a real Mac, a move has no effect then.
+		ns_adb_mm_trace("before-adb", x, y);
+		B2_unlock_mutex(mouse_lock);
+		return;
+	}
 	if (relative_mouse) {
 		ns_adb_mm_trace("classic-rel", x, y);
 		mouse_x += x; mouse_y += y;
@@ -1176,8 +1198,10 @@ void ADBMouseMoved(int x, int y)
 
 void ADBMouseDown(int button)
 {
+	if (!mouse_lock)
+		return;
 	B2_lock_mutex(mouse_lock);
-	if (hw_input_mode) {
+	if (hw_input_mode || adb_input_polled) {
 		if (button >= 0 && button < 2)
 			adb_mouse_button_queue_set(&hw_mouse_button_queue, button, true);
 		B2_unlock_mutex(mouse_lock);
@@ -1200,8 +1224,10 @@ void ADBMouseDown(int button)
 
 void ADBMouseUp(int button)
 {
+	if (!mouse_lock)
+		return;
 	B2_lock_mutex(mouse_lock);
-	if (hw_input_mode) {
+	if (hw_input_mode || adb_input_polled) {
 		if (button >= 0 && button < 2)
 			adb_mouse_button_queue_set(&hw_mouse_button_queue, button, false);
 		B2_unlock_mutex(mouse_lock);
@@ -1224,8 +1250,9 @@ void ADBMouseUp(int button)
 
 void ADBSetRelMouseMode(bool relative)
 {
-	if (mouse_lock)
-		B2_lock_mutex(mouse_lock);
+	B2_mutex *const lock = mouse_lock;	// once: ADBInit() may store it meanwhile
+	if (lock)
+		B2_lock_mutex(lock);
 	if (relative_mouse != relative) {
 		/* #1128: this bit has more than one writer with DIFFERENT delivery semantics --
 		 * the SDL grab path applies it on a main-thread queue and only on a grab
@@ -1239,15 +1266,15 @@ void ADBSetRelMouseMode(bool relative)
 		fflush(stderr);
 		relative_mouse = relative;
 		mouse_x = mouse_y = 0;
-		if (mouse_lock) {
+		if (lock) {
 			adb_lat_discard(hw_mouse_dx, hw_mouse_dy, false);
 			hw_mouse_dx = hw_mouse_dy = 0;
 			hw_abs_valid = false;
 			hw_guest_valid = false;
 		}
     }
-	if (mouse_lock)
-		B2_unlock_mutex(mouse_lock);
+	if (lock)
+		B2_unlock_mutex(lock);
 }
 
 
@@ -1441,8 +1468,10 @@ static void hw_key_push_locked(uint8 code)
 
 void ADBKeyDown(int code)
 {
+	if (!mouse_lock)
+		return;
 	B2_lock_mutex(mouse_lock);
-	if (hw_input_mode) {
+	if (hw_input_mode || adb_input_polled) {
 		hw_key_push_locked((uint8)code);
 		key_states[code >> 3] |= (1 << (~code & 7));
 		B2_unlock_mutex(mouse_lock);
@@ -1467,8 +1496,10 @@ void ADBKeyDown(int code)
 
 void ADBKeyUp(int code)
 {
+	if (!mouse_lock)
+		return;
 	B2_lock_mutex(mouse_lock);
-	if (hw_input_mode) {
+	if (hw_input_mode || adb_input_polled) {
 		hw_key_push_locked((uint8)(code | 0x80));
 		key_states[code >> 3] &= ~(1 << (~code & 7));
 		B2_unlock_mutex(mouse_lock);
@@ -1486,8 +1517,8 @@ void ADBKeyUp(int code)
 	TriggerInterrupt();
 }
 
-/* #2502: a bridge mode change discards the ring (hw_key_reset_queue); owed key-ups go with
- * it, counted as reset_lost_up/owed_reset, since the new mode's queue starts empty. */
+/* #2502: a Restart, or a restored session that had set up ADB, discards the ring
+ * (hw_key_reset_queue); owed key-ups go with it, counted as reset_lost_up/owed_reset. */
 static void hw_key_drop_owed_on_reset(void)
 {
 	hw_key_reset_discarded_up += hw_owed.count;
@@ -1496,6 +1527,14 @@ static void hw_key_drop_owed_on_reset(void)
 	hw_owed.count = 0;
 }
 
+void ADBSetInputPolled(bool polled)
+{
+	adb_input_polled = polled;
+}
+
+/* Keys and buttons that wait stay in their queues here, on and off: this runs when Mac OS has
+ * set up ADB (and, if the 60 Hz tick looks in the middle of that, once before, as "off"), so
+ * emptying them would lose a Shift that is held for a start without extensions. */
 void ADBSetHardwareInputMode(bool enabled)
 {
 	// NewWorld machine construction runs before InitAll()/ADBInit(). Preserve the
@@ -1507,9 +1546,6 @@ void ADBSetHardwareInputMode(bool enabled)
 		hw_mouse_dx = hw_mouse_dy = 0;
 		hw_abs_valid = false;
 		hw_guest_valid = false;
-		adb_mouse_button_queue_reset(&hw_mouse_button_queue);
-		hw_key_reset_queue();
-		hw_key_drop_owed_on_reset();
 		return;
 	}
 	B2_lock_mutex(mouse_lock);
@@ -1518,9 +1554,6 @@ void ADBSetHardwareInputMode(bool enabled)
 	hw_mouse_dx = hw_mouse_dy = 0;
 	hw_abs_valid = false;
 	hw_guest_valid = false;
-	adb_mouse_button_queue_reset(&hw_mouse_button_queue);
-	hw_key_reset_queue();
-	hw_key_drop_owed_on_reset();
 	B2_unlock_mutex(mouse_lock);
 }
 
@@ -1642,6 +1675,11 @@ void ADBRestoreHardwareInputBridge(uint8 keyboard_addr, uint8 mouse_addr)
 	key_reg_3[0] = (key_reg_3[0] & 0xf0) | keyboard_addr;
 	mouse_reg_3[0] = (mouse_reg_3[0] & 0xf0) | mouse_addr;
 	hle_key_r3_seen = hle_mouse_r3_seen = hle_input_bridge_ready = true;
+	// Keys that waited are not for the Mac that now goes on. A session saved before Mac OS
+	// had set up ADB does not come here: its queue is kept, as in any start.
+	adb_mouse_button_queue_reset(&hw_mouse_button_queue);
+	hw_key_reset_queue();
+	hw_key_drop_owed_on_reset();
 	if (mouse_lock)
 		B2_unlock_mutex(mouse_lock);
 }

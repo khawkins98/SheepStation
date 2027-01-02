@@ -1730,8 +1730,8 @@ static bool snapshot_start_post_restore_runtime(void)
 	// Defer unit-table reads to the CPU's first eligible idle after restore.
 	ns_disk_classic_snapshot_restored();
 	// The ADB device state survives a snapshot, but the HLE enumeration
-	// latch is process-local. Without it the first key goes to the legacy
-	// interrupt route instead of the guest's already configured autopoll.
+	// latch is process-local. Without it every key would wait for an ADB
+	// setup that the restored guest has already done.
 	if (MachineProfileIsNewWorld() && nw_adb_hle_bridge_enabled() &&
 	    newworld_machine.HasEnumeratedAdbBridge()) {
 		ADBRestoreHardwareInputBridge(newworld_machine.adb().kbd_addr, newworld_machine.adb().mouse_addr);

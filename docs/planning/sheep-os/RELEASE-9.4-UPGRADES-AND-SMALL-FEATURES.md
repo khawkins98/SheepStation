@@ -44,8 +44,8 @@ Most of these come from the 9.3 plan and from its two finished spikes.
 
 ### Small fixes noted while testing rc.5
 
-Seen once each on a clean virtual Mac on 31 December 2026 (**VERIFIED**). All six were fixed on 1 January 2027,
-after rc.5.
+The first six were seen once each on a clean virtual Mac on 31 December 2026 (**VERIFIED**) and fixed on
+1 January 2027, after rc.5. The last one was found in tests and fixed on 2 January 2027.
 
 | What was wrong in rc.5 | Now |
 |---|---|
@@ -55,6 +55,7 @@ after rc.5.
 | **Duplicate** in the Machine menu named the copy "Copy (Copy)" | The copy is named after its Mac |
 | A suspended Mac was listed as "Stopped" until it was selected | The Library reads every Mac's snapshots when it opens |
 | The third card of the New Mac assistant and the **Install** button of the 9.3 upgrade were partly out of view | Both are in view at the default window sizes |
+| One key press or click about 3 to 4 seconds after the start left the screen black for good. Shift pressed that early had no effect. | Early keys and clicks wait until Mac OS can take them, so the start goes on and a held Shift turns extensions off |
 
 **Left out on purpose:** contained modules and NativePhoto (9.5), a second CPU (its own schedule), `SheepNet`
 (deferred until an app needs it), the media helper and shared windows (9.6).

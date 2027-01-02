@@ -5971,6 +5971,7 @@ void ns_newworld_bringup_bus(bool display_device_on,
 		const bool sr_timer_on = MachineFrontierGate("NS_CUDA_SR_TIMER");
 		const bool hle_bridge =
 		    MachineProfileIsNewWorld() && nw_adb_hle_bridge_enabled();
+		ADBSetInputPolled(hle_bridge);
 		ns_newworld_configure_core(sr_timer_on, hle_bridge);
 		{
 			const char *trace = getenv("NS_M18_VIA_SR_ORDER");
