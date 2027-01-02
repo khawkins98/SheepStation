@@ -108,6 +108,7 @@ import { canRestartMac } from "./shared/power-actions.ts";
 import { buildPrintSavedToastActions } from "./shared/print-actions.ts";
 import { acceptSystemDiskChoices, normalizeSystemDiskGiB } from "./shared/system-disk-size.ts";
 import { skipWhileRunning } from "./shared/skip-while-running.ts";
+import { nativeNvramStartNotice, type NativeNvramAtStart } from "./shared/native-nvram-choice.ts";
 import { showToast } from "./shared/toast.ts";
 import { attachUnclassicSettingsWindow, UNCLASSIC_PENDING_CLOSE_MESSAGE } from "./shared/unclassic-settings.ts";
 import { opticalDeviceReadiness } from "./shared/vm-state.ts";
@@ -1142,6 +1143,16 @@ async function init(): Promise<void> {
     ) {
       render();
     }
+  });
+
+  // Sent once, by the cold start that gave this Mac its NVRAM device or could not. It stays long
+  // enough to outlast the Mac's own window opening over the Library.
+  void listen<NativeNvramAtStart>("native-nvram-at-start", (event) => {
+    const { id } = event.payload;
+    showToast(nativeNvramStartNotice(event.payload), "info", 60000, {
+      actions: [{ label: "Mac Settings", onClick: () => void openMacSettings(id, "pram") }],
+      dismissible: true,
+    });
   });
 
   void listen("launch-queue", (event) => {
