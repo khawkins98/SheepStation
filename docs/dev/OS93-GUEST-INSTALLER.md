@@ -77,18 +77,52 @@ with an empty and an occupied optical drive.
 
 For the unified 16 MiB `"SheepStation"` CD (Stage 2 Scenarios 1-4: Enhanced two-disc with optional
 file-based Guest Tools pre-install, Faithful ATAPI control, occupied-ATAPI `.Disk` fallback +
-Suspend refusal, and locked CD boot guard), use `SheepShaver/e2e/run_unified_cd_stage2.py`:
+Suspend refusal, and locked CD boot guard), invoke `SheepShaver/e2e/run_unified_cd_stage2.py`
+once per `--scenario` (`scenario1-enhanced-two-disc`, `scenario2-faithful-atapi-control`,
+`scenario3-occupied-atapi-disk-fallback`, or `scenario4-locked-cd-boot-guard`):
 
 ```sh
 SheepShaver/tools/core/ns-host-lease shared --purpose "unified cd stage2" -- \
   SheepShaver/e2e/.venv/bin/python -u SheepShaver/e2e/run_unified_cd_stage2.py \
-  --scenario all --package-binary "$ui_test_binary" \
+  --scenario scenario1-enhanced-two-disc --gt-preinstall \
+  --package-binary "$ui_test_binary" \
   --emulator SheepShaver/src/Unix/SheepShaver \
-  --iso "$iso" --disc-bundle "$unified_disc_bundle" --out "$evidence"
+  --iso "$iso" --disc "$unified_disc_bundle" --out "$evidence"
 ```
 
-Note: `SheepShaver/e2e/tests/test_unified_cd_stage2.py` verifies the evidence contracts offline;
-live Mac OS 9.2.2 acceptance runs of `run_unified_cd_stage2.py` remain `UNMEASURED` until executed.
+Pass `--existing <stopped-922-disk>` for `scenario2-faithful-atapi-control` and
+`scenario3-occupied-atapi-disk-fallback` (optional for `scenario1-enhanced-two-disc`), and
+`--gt-preinstall` for `scenario1-enhanced-two-disc` (the runner also enables `--gt-preinstall`
+when invoking `run_os93_setup.py`).
+
+**VERIFIED** on 2027-01-01/02 (`rom=v02.28`, `osVersion=0x0922`, `dserr=clean`, `shutdown=clean`;
+unified bundle `disc_version=21`, `sheepstation-disc.img` SHA-256
+`4e3c18b16e4bba53deac99ae6d38076170acc33f69554c17f61695f65e0ee25f`; evidence under
+`/Users/Shared/macemu/dumps/434-stage1-2-20270101/stage2-run/`):
+
+- **Scenario 1 (`scenario1-enhanced-two-disc`):** two-disc install with `--gt-preinstall` copied
+  all 5 file-based Guest Tools (`pointer`, `hibernate`, `webcam`, `settings`, `dock`), took 1
+  guest Restart (`resets=1`), wrote the frozen `SSOS` receipt, refused mid-setup snapshot
+  (`"Finish 9.3 setup"`), and shut down cleanly.
+- **Scenario 2 (`scenario2-faithful-atapi-control`):** Faithful Mac mounted the unified CD via
+  ATAPI (`route=atapi`), showed Guest Tools only in `SheepStation Setup`, refused `:OS Upgrades:Install
+  SheepStation OS` with zero OS 9.3 disk writes, and preserved exact `atapi0` media across
+  Hibernate/Resume even after bumping the simulated bundle from `disc_version` `21` to `22`.
+- **Scenario 3 (`scenario3-occupied-atapi-disk-fallback`):** with the Apple 9.2.2 CD in ATAPI
+  slot 1 and a mounted Work Disk, `Insert SheepStation Disc` attached via transient read-only
+  `.Disk` (`route=transient-disk`) and refused double-attach; `SheepStation Setup` reflected
+  `NS_GS_FLAG_SHEEPSSL_EFFECTIVE=1`, Internet Explorer 5 rendered `http://10.0.2.2:4430/` with live
+  CA fingerprints (`ie5_checked=verified`), `Set Time Zone` observed `TZ=Australia/Sydney`
+  (`Host: GMT+11:00, DST on (AEDT)`), snapshots were refused both with Work+`.Disk` (`hle_disk_1`)
+  and with standalone read-only `.Disk` (`hle_disk_0`), and Hibernate/Resume succeeded cleanly
+  after detach (`dserr=clean`, `shutdown=clean`).
+- **Scenario 4 (`scenario4-locked-cd-boot-guard`):** booting from the locked Apple 9.2.2 CD and
+  running `Setup Pointer` hit the `gt_boot_volume_is_writable() == False` guard cleanly without
+  `-44`/`-46` errors or guest faults (`dserr=clean`, `shutdown=clean`).
+
+`SheepShaver/e2e/tests/test_unified_cd_stage2.py` also verifies the harness and evidence
+contracts offline. Stage 3 (live hard-disk forward-only OS upgrades without the Apple 9.2.2 CD)
+and Stage 4 (downloadable disc updates and Classic Finder layout polish) remain open / `UNMEASURED`.
 
 ### Stable disk placement on 2027-01-01
 
