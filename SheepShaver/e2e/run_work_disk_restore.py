@@ -76,6 +76,9 @@ def cycle(system, root, hot):
                     if time.monotonic() >= deadline:
                         raise RuntimeError("Restore incomplete")
                     time.sleep(0.5)
+                # The MCP tools refuse a Mac while this is true.
+                if client.get_snapshot_status()["restoring"]:
+                    raise RuntimeError("Still restoring after the restore completed")
                 if hot and not previous:
                     deadline = time.monotonic() + 60
                     while not client.volume_list().driver_open:

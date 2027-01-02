@@ -2862,6 +2862,73 @@ mod tests {
     }
 
     #[test]
+    fn restored_mac_is_refused_only_while_it_restores_and_a_new_run_asks_for_a_reconnect() {
+        let dir = temp_mcp_dir("restore");
+        let rt = McpRuntime::open(&dir).unwrap();
+        let backend = Arc::new(FakeBackend::new());
+        rt.set_backend(Arc::clone(&backend) as Arc<dyn McpBackend>);
+        rt.sync_listener(true).unwrap();
+        let (rec, token) = rt.clients.pair_client("Claude").unwrap();
+        for cap in [McpCapability::ObserveUi, McpCapability::Lifecycle] {
+            rt.clients
+                .record_decision(&rec.client_id, "mac-1", cap, ConsentDecision::AllowSession)
+                .unwrap();
+        }
+        let status = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": "get_vm_status", "arguments": { "vm_id": "mac-1" } }
+        });
+        let set_vm = |change: fn(&mut FakeVmState)| {
+            change(backend.vms.lock().unwrap().get_mut("mac-1").unwrap())
+        };
+
+        set_vm(|vm| vm.restoring = true);
+        let mut stream = connect_and_authenticate(&dir, &token).unwrap();
+        let refused = rpc_exchange(&mut stream, &status);
+        assert_eq!(refused["error"]["code"], MCP_ERR_STALE_SESSION);
+        assert!(refused["error"]["message"].as_str().unwrap().contains("restore is in progress"));
+        // The refusal must not bind the client to anything: the same connection works afterwards.
+        set_vm(|vm| vm.restoring = false);
+        assert!(rpc_exchange(&mut stream, &status)["error"].is_null());
+
+        // Suspend and Resume, like Shut Down and Start, give the Mac a new process. The open
+        // connection stays refused, and has to say what helps.
+        set_vm(|vm| {
+            vm.session.peer_pid += 1;
+            vm.session.epoch += 1;
+        });
+        for _ in 0..2 {
+            let stale = rpc_exchange(&mut stream, &status);
+            assert_eq!(stale["error"]["code"], MCP_ERR_STALE_SESSION);
+            assert!(stale["error"]["message"].as_str().unwrap().contains("reconnect this MCP client"));
+        }
+        let mut again = connect_and_authenticate(&dir, &token).unwrap();
+        assert!(rpc_exchange(&mut again, &status)["error"].is_null());
+
+        // To reconnect helps only when the Mac runs again, also for the client that shut it down.
+        let off = rpc_exchange(
+            &mut again,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": { "name": "shutdown_vm", "arguments": { "vm_id": "mac-1" } }
+            }),
+        );
+        assert!(off["error"].is_null(), "{off}");
+        set_vm(|vm| vm.summary.running = false);
+        assert_eq!(rpc_exchange(&mut again, &status)["error"]["message"], "Mac is not running");
+        set_vm(|vm| vm.summary.running = true);
+        let stale = rpc_exchange(&mut again, &status);
+        assert!(stale["error"]["message"].as_str().unwrap().contains("reconnect this MCP client"));
+
+        rt.shutdown();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn user_input_pauses_and_releases_pressed_inputs_and_bridge_relays_cleanly() {
         // Test long path > 100 bytes endpoint fallback AND full bridge stdio relay!
         let deep_dir = PathBuf::from(format!(
