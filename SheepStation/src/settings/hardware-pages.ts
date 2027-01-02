@@ -9,7 +9,7 @@ import { systemDiskPath } from "../shared/console-resources.ts";
 import type { VmProfile } from "../shared/ipc-types.ts";
 import { refusalText } from "../shared/refusals.ts";
 import { hasPersistentNewWorldDisk, newWorldInstallPhase, startupInstallerPath } from "../shared/vm-state.ts";
-import { NATIVE_NVRAM_SETTING_LABEL, nativeNvramHelp, nativeNvramSettingState } from "../shared/native-nvram-choice.ts";
+import { NATIVE_NVRAM_SETTING_LABEL, nativeNvramHelp, nativeNvramSettingState, nativeNvramShown } from "../shared/native-nvram-choice.ts";
 import { guestVmChoice, renderGuestVmHelp, renderGuestVmOptions } from "./guest-vm-choice.ts";
 import { currentSystemArchitecture } from "./system-architecture.ts";
 import { renderMachineCapabilityControl } from "./machine-capability.ts";
@@ -162,10 +162,11 @@ function renderHardwarePageContent(vm: VmProfile, running: boolean, page: string
       </div>` : ""}`;
     case "pram": {
       const state = nativeNvramSettingState(vm);
+      const on = nativeNvramShown(state).on;
       return `${shutdown}<div class="form-group"><label for="setting-native-nvram">${NATIVE_NVRAM_SETTING_LABEL}</label>
         <select class="input" id="setting-native-nvram" aria-describedby="native-nvram-help" ${running || state.kind === "unavailable" ? "disabled" : ""}>
-          <option value="on" ${state.kind === "on" ? "selected" : ""}>On (recommended)</option>
-          <option value="off" ${state.kind === "on" ? "" : "selected"}>Off</option>
+          <option value="on" ${on ? "selected" : ""}>On (recommended)</option>
+          <option value="off" ${on ? "" : "selected"}>Off</option>
         </select><p class="ss-text-muted" id="native-nvram-help">${escapeHtml(nativeNvramHelp(state))}</p>
         ${vm.native_nvram_device ? `<button class="btn btn-secondary" data-action="reset-native-nvram" data-id="${escapeAttr(vm.id)}" aria-describedby="native-nvram-reset-note" ${locked}>Reset PRAM...</button>
         <p class="ss-text-muted" id="native-nvram-reset-note">${running ? "Shut down this Mac to reset PRAM." : "Archives the saved PRAM and starts fresh. If a reset was interrupted, this resumes it."}</p>` : ""}
@@ -331,7 +332,7 @@ export function hardwareSummary(
     }
     case "network": return getPref("ether") === "slirp" ? "Internet (NAT)" : getPref("ether") ? "VDE Bridge" : "None";
     case "sound": return getPref("nosound") === "true" ? "Off" : "On";
-    case "pram": { const state = nativeNvramSettingState(vm); return state.kind === "unavailable" ? "Unavailable" : state.kind === "on" ? "Remembered" : "Off"; }
+    case "pram": return nativeNvramShown(nativeNvramSettingState(vm)).row;
     case "unclassic": return unclassicSummary(vm, unclassicRuntimeAvailable);
     case "automation": return vm.allow_mcp_automation ? "On" : "Off";
     case "advanced": return currentSystemArchitecture(vm) === "newclassic" ? "New Classic" : "";

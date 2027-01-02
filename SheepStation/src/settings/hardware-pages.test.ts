@@ -333,6 +333,35 @@ describe("focused hardware editors", () => {
     }
   });
 
+  // The list row and the select are two views of one choice. Each case: what the row says, what
+  // the select shows, and a sentence that must be on the page.
+  const nvramMac: VmProfile = { ...mac, storage_topology: "native-separate-v1", os_target: "macos922",
+    media_rom: { family: "v02.28" } as VmProfile["media_rom"] };
+  const bound = { native_nvram_device: "a".repeat(32) };
+  const offNew = "Turning it on gives this Mac its own PRAM";
+  it.each<[string, Partial<VmProfile>, string, "on" | "off", string]>([
+    ["a Mac with its own PRAM", bound, "Remembered", "on", "this Mac keeps PRAM settings"],
+    ["a Mac nobody has decided about", {}, "On from next start", "on", "On from the next start"],
+    ["a New Classic Mac nobody has decided about", { system_architecture: "newclassic" },
+      "On in Coherent Memory", "on", "at its first start in Coherent Memory"],
+    ["a New Classic Mac that has its own PRAM", { native_nvram_device: "a".repeat(32), system_architecture: "newclassic" },
+      "On in Coherent Memory", "on", "are kept, and come back when it starts in Coherent Memory"],
+    ["a Spare Mac without PRAM", { disposable: true }, "Off", "off", offNew],
+    ["a Mac its user said no for", { native_nvram_disabled: true }, "Off", "off", offNew],
+    ["the same in New Classic", { native_nvram_disabled: true, system_architecture: "newclassic" }, "Off", "off", offNew],
+    ["a Mac switched off later", { ...bound, native_nvram_disabled: true }, "Off", "off", "come back if you turn it on again"],
+    ["a Mac that cannot have it", { os_target: "macos921" }, "Unavailable", "off", "Unavailable. It is available only"],
+  ])("says the same about PRAM in the list and on the page: %s", (_name, fields, row, selected, sentence) => {
+    const vm: VmProfile = { ...nvramMac, ...fields };
+    const html = renderHardwarePage(vm, false, "pram", context);
+    expect(hardwareSummary(vm, "pram")).toBe(row);
+    expect(html).toContain(`<option value="${selected}" selected>`);
+    expect(html.match(/ selected>/g)).toHaveLength(1);
+    expect(html).toContain(sentence);
+    // "From the next start" is a promise, and only an ordinary start keeps it.
+    expect(html.includes("from the next start")).toBe(row === "On from next start");
+  });
+
   it("renders the Reset PRAM note and aria-describedby on the PRAM page", () => {
     const withNvram: VmProfile = { ...mac, native_nvram_device: "a".repeat(32) };
     const stopped = renderHardwarePage(withNvram, false, "pram", context);

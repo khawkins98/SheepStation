@@ -16,7 +16,7 @@ use crate::{
     mac_pointer, machine_capability, machine_type, manifest_store, media_devices, media_health, media_ops,
     native_launcher, native_target, newclassic_snapshot, ns_flock, nvram_cli, nvram_ownership,
     nvram_reset, package_install, prefs, printer, ram_policy, rpc_client, sheeppkg_v2, sheepvm_import, shutdown_watch,
-    snapshots, software_update, system_architecture, unclassic, unclassic_mac, unclassic_runtime,
+    snapshot_state, snapshots, software_update, system_architecture, unclassic, unclassic_mac, unclassic_runtime,
     vde_setup, vm, volumes,
 };
 use std::collections::{HashMap, HashSet};
@@ -3087,11 +3087,58 @@ pub(crate) fn native_nvram_refusal_message(profile: &VmProfile, detail: &str) ->
         detail.to_string()
     }
 }
-pub(crate) const NATIVE_NVRAM_REFUSAL_HEADLINE: &str =    "This Mac's saved PRAM settings can't be used right now (they are missing, damaged or belong to another Mac).";
+pub(crate) const NATIVE_NVRAM_REFUSAL_HEADLINE: &str =    "This Mac's PRAM can't be used right now (it was not created completely, is missing or damaged, or belongs to another Mac).";
 pub(crate) const NATIVE_NVRAM_REFUSAL_REMEDY: &str =    "In Mac Settings -> PRAM, turn off Remember PRAM settings to start with standard settings and keep your saved PRAM. Or choose Reset PRAM... to archive the old settings and start fresh.";
 /// Engine-side refusal marker (nvram_native_wire.cpp `refuse`). Printed whatever the
 /// diagnostics switch says, so the app can name the remedy when the emulator stops early.
 pub(crate) const NATIVE_NVRAM_ENGINE_REFUSED: &str = "[NVRAM-NATIVE-WIRE] REFUSED";
+/// Whether this launch restores a session that was saved without an NVRAM device.
+///
+/// Technical: the engine refuses such a state while the device is attached, so a Mac that got
+/// its device later could restore nothing it saved before. That one session therefore runs as
+/// with Remember PRAM settings off: the store is neither read nor written, and saving the
+/// session again gives another state without NVRAM banks. The next cold start attaches the
+/// device again. A state that cannot be read for certain keeps the device, so the engine
+/// refuses it exactly as before.
+/// Not covered: a state saved WITH the device on a Mac that is now Off. The engine refuses it,
+/// and turning the setting on again is the remedy.
+fn restores_without_nvram(env_vars: Option<&HashMap<String, String>>, restoring: bool) -> bool {
+    restoring
+        && env_vars
+            .and_then(|vars| vars.get("NS_RESTORE_SNAPSHOT"))
+            .is_some_and(|dir| snapshot_state::saved_with_native_nvram(Path::new(dir)) == Ok(false))
+}
+
+/// Tell the user, once per event, that a start turned Remember PRAM settings on or could not.
+/// The Library turns this into words (`nativeNvramStartNotice`); without an app (acceptance
+/// CLI) it is one more JSON line for the caller.
+pub(crate) fn report_nvram_at_start(
+    app: Option<&tauri::AppHandle>,
+    profile: &VmProfile,
+    outcome: &vm::NvramAtStart,
+) {
+    let reason = match outcome {
+        vm::NvramAtStart::Unchanged => return,
+        vm::NvramAtStart::TurnedOn => None,
+        vm::NvramAtStart::Failed(reason) => {
+            eprintln!("[WARN] Remember PRAM settings stays off for '{}': {reason}", profile.id);
+            Some(reason.as_str())
+        }
+    };
+    let payload = serde_json::json!({
+        "id": profile.id, "name": profile.name, "error": reason, "setup": profile.os93_setup.is_some(),
+    });
+    match app {
+        Some(app) => {
+            let _ = app.emit(NATIVE_NVRAM_AT_START_EVENT, payload);
+        }
+        None => acceptance_emit(serde_json::json!({
+            "event": "nativeNvramAtStart", "profile": profile, "error": reason,
+        })),
+    }
+}
+pub(crate) const NATIVE_NVRAM_AT_START_EVENT: &str = "native-nvram-at-start";
+
 /// A native-NVRAM launch is admitted only on native separate 9.2.2 storage (#2681, #3360).
 ///
 /// Technical: #3411 qualified native NVRAM bank checkpointing across same-process Restart
@@ -3223,18 +3270,18 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
     } else {
         prune_session_optical_media(pruned_volumes)?
     };
-    // #2681: qualified typed admission replaces the former blanket legacy-only guard. An
-    // unbound profile gets exactly that guard (any native namespace still refuses); a Mac
-    // created with the native-NVRAM opt-in must present its own canonical device and
-    // launches only with the typed handoff appended below. Clone/restore guards are
-    // unchanged and still refuse every native Mac.
     if restoring && profile.os93_setup.is_some() {
         return Err("Finish 9.3 setup before restoring a saved session.".into());
     }
-    let native_nvram = nvram_ownership::admit_profile_launch(
+    vm::clear_unfinished_native_nvram(&profile, &storage_lock);
+    // #2681: qualified typed admission replaces the former blanket legacy-only guard. An
+    // unbound profile gets exactly that guard (any native namespace still refuses); a Mac
+    // with a device must present its own canonical device and launches only with the typed
+    // handoff appended below. Clone/restore guards are unchanged.
+    let mut native_nvram = nvram_ownership::admit_profile_launch(
         &vm::vm_dir_for(id),
         profile.native_nvram_device.as_deref(),
-        profile.native_nvram_disabled,
+        profile.native_nvram_disabled || restores_without_nvram(env_vars.as_ref(), restoring),
     )
     .map_err(|detail| native_nvram_refusal_message(&profile, &detail))?;
     // #2871/#2851: the per-Mac system architecture. New Classic is re-checked here (not only in
@@ -3249,7 +3296,9 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
     // its host PseudoKernel answers PRAM itself (#2851). The admission above still ran, so a
     // damaged store refuses exactly as before; the store is simply not attached and stays
     // byte-for-byte as it was for the next Coherent launch.
-    let native_nvram = if newclassic { None } else { native_nvram };
+    if newclassic {
+        native_nvram = None;
+    }
     if native_nvram.is_some() {
         require_native_nvram_launch_shape(&profile, env_vars.as_ref())?;
     }
@@ -3324,6 +3373,24 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
         // an explicit override. Migration binds automatic Macs to their boot volume.
         if automatic {
             profile = vm::update_media_rom(id, binding.clone())?;
+        }
+        // Every eligible Mac has NVRAM: a cold start gives a device to a Mac that has neither one
+        // nor a recorded Off, under this launch's lease. Only here is it known that this launch
+        // runs the Mac's own v02.28 ROM; with another one the device would refuse a start that
+        // worked before. A failure only tells the user, and the Mac starts as before.
+        if !restoring && automatic {
+            let outcome = vm::turn_on_native_nvram_at_start(id, &storage_lock);
+            if outcome == vm::NvramAtStart::TurnedOn {
+                profile = vm::get_profile(id)?;
+                native_nvram = nvram_ownership::admit_profile_launch(
+                    &vm::vm_dir_for(id),
+                    profile.native_nvram_device.as_deref(),
+                    profile.native_nvram_disabled,
+                )
+                .map_err(|detail| native_nvram_refusal_message(&profile, &detail))?;
+                require_native_nvram_launch_shape(&profile, Some(&resolved_env_vars))?;
+            }
+            report_nvram_at_start(app.as_ref(), &profile, &outcome);
         }
         if native_nvram.is_some() && binding.family != "v02.28" {
             return Err(format!(

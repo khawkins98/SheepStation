@@ -46,6 +46,7 @@ pub mod screenshot;
 pub mod sheeppkg_v2;
 pub mod sheepvm_import;
 pub mod shutdown_watch;
+pub mod snapshot_state;
 pub mod snapshots;
 pub mod software_update;
 pub mod staging;

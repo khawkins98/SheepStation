@@ -47,35 +47,46 @@ pub(crate) fn preflight(cd: &str) -> Result<(), String> {
     upgrade_disc::verify_guest_companion(&bundle()?)
 }
 
+/// Check everything, then begin setup on a stopped Mac. Also says whether this gave the Mac its
+/// own PRAM, so that the caller can tell the user.
+fn begin_stopped(id: &str, installer_path: &str) -> Result<(VmProfile, bool), String> {
+    vm::require_plain_vm_id(id)?;
+    let lease = vm::lock_storage(id)?;
+    let profile = vm::get_profile(id)?;
+    vm::require_os93_candidate(&profile)?;
+    // A retry can still be on a blank target or require guest disk
+    // repair after an interruption. Only new upgrades start on a
+    // fully installed and clean 9.2.2 volume.
+    if profile.os93_setup.is_none() && profile.is_installed_newworld() {
+        upgrade_disc::verify_guest_target(&vm::owned_newworld_disk(&profile)?)?;
+    }
+    preflight(installer_path)?;
+    let begun = vm::begin_os93_setup(id, installer_path, &lease)?;
+    let pram_turned_on =
+        profile.native_nvram_device.is_none() && begun.native_nvram_device.is_some();
+    Ok((begun, pram_turned_on))
+}
+
 #[tauri::command]
 pub async fn begin_os93_setup(
     app: tauri::AppHandle,
     id: String,
     installer_path: String,
 ) -> Result<VmProfile, crate::error::CommandError> {
-    let result = run_stopped_vm_op(
+    let (result, pram_turned_on) = run_stopped_vm_op(
         app.clone(),
         "prepare OS 9.3 setup",
         id,
         "Shut down this Mac before starting 9.3 setup.",
         "Wait for startup to finish before starting 9.3 setup.",
         "Wait for the current disk operation to finish.",
-        move |id| {
-            vm::require_plain_vm_id(id)?;
-            let lease = vm::lock_storage(id)?;
-            let profile = vm::get_profile(id)?;
-            vm::require_os93_machine(&profile)?;
-            // A retry can still be on a blank target or require guest disk
-            // repair after an interruption. Only new upgrades start on a
-            // fully installed and clean 9.2.2 volume.
-            if profile.os93_setup.is_none() && profile.is_installed_newworld() {
-                upgrade_disc::verify_guest_target(&vm::owned_newworld_disk(&profile)?)?;
-            }
-            preflight(&installer_path)?;
-            vm::begin_os93_setup(id, &installer_path, &lease)
-        },
+        move |id| begin_stopped(id, &installer_path),
     )
     .await?;
+    // The start that follows finds the device there and says nothing, so it is told here.
+    if pram_turned_on {
+        report_nvram_at_start(Some(&app), &result, &vm::NvramAtStart::TurnedOn);
+    }
     let _ = app.emit("vm-updated", serde_json::json!({ "id": result.id }));
     Ok(result)
 }
@@ -460,6 +471,45 @@ mod tests {
             assert!(installed_state::recorded_for_display(&stopped, &dir)
                 .unwrap()
                 .is_empty());
+        });
+    }
+
+    #[test]
+    fn a_mac_that_is_due_its_pram_may_begin_but_never_run_setup_without_it() {
+        with_temp_dir(|dir| {
+            let mut profile = installed_native_profile();
+            let id = profile.id.clone();
+            profile.ram_mb = 256;
+            profile.machine_capability = Some("enhanced".into());
+            profile.media_rom = Some(
+                serde_json::from_value(serde_json::json!({
+                    "path": "/test/rom", "family": "v02.28", "asset": "rom-newworld-922",
+                    "sha256": "", "md5": "", "source_path": "/test/cd", "source_size": 0,
+                    "source_mtime_ns": 0, "filesystem": "hfs", "catalog_path": "ROM",
+                }))
+                .unwrap(),
+            );
+            // A retry, because a first setup also inspects a real disk before the CD.
+            profile.os93_setup = Some(Os93Setup::Incomplete);
+            vm::save_test_manifest(&[profile.clone()]).unwrap();
+            assert!(vm::native_nvram_due(&vm::get_profile(&id).unwrap()));
+
+            // The checks reach the CD, and a wrong one leaves the Mac without a device.
+            let cd = dir.join("not-a-cd.iso");
+            fs::write(&cd, b"text").unwrap();
+            let refused = begin_stopped(&id, cd.to_str().unwrap()).unwrap_err();
+            assert!(!refused.contains("PRAM"), "{refused}");
+            let after = vm::get_profile(&id).unwrap();
+            assert_eq!(after.native_nvram_device, None);
+            assert_eq!(after.os93_setup, Some(Os93Setup::Incomplete));
+
+            // Without the device its Restart could not find the hard disk.
+            profile.os93_setup = Some(Os93Setup::Pending);
+            profile.newworld_boot_role = Some(vm::NEWWORLD_BOOT_INSTALLER.into());
+            let mut env = HashMap::new();
+            let refused = launch(&profile, Some("v02.28"), &mut env).err().unwrap();
+            assert!(refused.contains("turn on Remember PRAM settings"), "{refused}");
+            assert!(env.is_empty());
         });
     }
 }

@@ -4,8 +4,10 @@
 
 Part of [#2681](https://github.com/khawkins98/NewSheep/issues/2681). This is an unexposed product contract, not guest persistence or
 hardware acceptance. The Rust implementation is
-`SheepStation/core/src/nvram_ownership.rs`. Existing profiles do not acquire
-NVRAM identity automatically. Profile names, Unicode folder IDs and paths are
+`SheepStation/core/src/nvram_ownership.rs`. Since 9.4 an eligible existing profile without a
+recorded Off acquires its NVRAM identity at its next cold start
+([contract](NVRAM-NATIVE-WIRE.md#siliconsheep-remember-pram-settings)); loading or listing a
+profile still creates nothing. Profile names, Unicode folder IDs and paths are
 not device identity. No production creation or inherited-FD launch is enabled.
 
 ## Identity and creation
@@ -41,6 +43,13 @@ canonical intent, then creates/syncs the identity. It never creates a Store. Ran
 authority; this API is reserved for a future explicit managed-new-VM transaction.
 Loading a profile, finding missing metadata or running the formatter cannot call
 it implicitly.
+
+**Unused creations are moved aside, never deleted** (`set_aside_unused_creation`). If the save that
+binds a new device fails, or the app stops between the two, a namespace is left that no Mac is bound
+to. It is renamed to `<bundle>/.nvram-unused.<32 hex>` only when the profile has no device and the
+folder holds nothing but regular files named `creation.json`, `creation.intent.v1` and
+`identity.json`. An engine that opens a store creates `owner.lock` before anything else
+(`nvram_store_unix.cpp`), so a store that was ever opened does not match and refuses as before.
 
 Failures preserve artifacts. There is no automatic deletion, reformat or rollback
 to an apparently new device. `resume_pending` requires the exact known journal

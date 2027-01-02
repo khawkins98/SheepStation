@@ -1032,6 +1032,8 @@ describe("SheepStation packaged WebView", () => {
       expect(manifest[0].native_nvram_disabled).toBeUndefined();
     } else {
       expect(manifest[0].native_nvram_device).toBeUndefined();
+      // The user's no is recorded for a Mac that could have had it, so no start turns it on.
+      if (guest.release === "922") expect(manifest[0].native_nvram_disabled).toBe(true);
     }
     expect(manifest[0].media_rom.source_path).toBe(fs.realpathSync(iso));
     expect(manifest[0].media_rom.md5).toBe(guest.romMd5);

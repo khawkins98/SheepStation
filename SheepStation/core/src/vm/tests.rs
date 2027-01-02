@@ -414,7 +414,7 @@ fn journey_mac_is_created_with_a_pending_software_update_receipt() {
 }
 
 #[test]
-fn explicit_off_new_mac_has_no_device_and_old_manifest_shape() {
+fn explicit_off_new_mac_has_no_device_and_its_choice_is_recorded() {
     with_temp_dir(|_| {
         with_sheep_cli(|| {
             let mut req = native_nvram_request();
@@ -429,7 +429,7 @@ fn explicit_off_new_mac_has_no_device_and_old_manifest_shape() {
                 json.get("native_nvram_device").is_none(),
                 "absent field keeps old manifests byte-stable"
             );
-            assert!(json.get("native_nvram_disabled").is_none());
+            assert_eq!(json["native_nvram_disabled"], true, "the user's no is remembered");
             assert_eq!(admit(&profile).unwrap(), None);
             assert_eq!(
                 native_nvram_status(&profile),
@@ -665,12 +665,15 @@ fn settings_switch_refuses_ineligible_stray_namespace_and_a_held_lease_isolated_
                 None
             );
 
-            // An unbound namespace (e.g. an interrupted earlier transition) is never adopted.
+            // An unbound namespace that is not just an unused creation is never adopted.
             let mut req = native_nvram_request();
             req.native_nvram = Some(false);
             let legacy = create_profile(&req).unwrap();
-            fs::create_dir(vm_dir_for(&legacy.id).join(crate::nvram_ownership::STATE_DIR)).unwrap();
+            let stray = vm_dir_for(&legacy.id).join(crate::nvram_ownership::STATE_DIR);
+            fs::create_dir(&stray).unwrap();
+            fs::write(stray.join("owner.lock"), b"").unwrap();
             assert!(set_native_nvram(&legacy.id, true).is_err());
+            assert!(stray.join("owner.lock").exists());
             assert_eq!(get_profile(&legacy.id).unwrap().native_nvram_device, None);
 
             // A running Mac holds the lease: the switch refuses rather than re-bind a live store.
@@ -737,6 +740,454 @@ fn off_launches_even_with_a_damaged_or_missing_store_and_on_still_refuses_isolat
     });
     crate::manifest_store::test_fork_control_complete();
 }
+
+// ------------------------------------- every eligible Mac has NVRAM (native_nvram_start.rs)
+
+/// A Mac as releases before this change left it: eligible, no device, nothing recorded.
+fn eligible_mac_without_device() -> VmProfile {
+    let mut req = native_nvram_request();
+    req.native_nvram = Some(false);
+    let profile = create_profile(&req).unwrap();
+    update_metadata(&profile.id, |vm| vm.native_nvram_disabled = false).unwrap();
+    get_profile(&profile.id).unwrap()
+}
+
+fn cold_start_nvram(id: &str) -> NvramAtStart {
+    let lease = lock_storage(id).unwrap();
+    clear_unfinished_native_nvram(&get_profile(id).unwrap(), &lease);
+    turn_on_native_nvram_at_start(id, &lease)
+}
+
+fn set_aside_folders(id: &str) -> Vec<PathBuf> {
+    fs::read_dir(vm_dir_for(id))
+        .unwrap()
+        .map(|e| e.unwrap())
+        .filter(|e| {
+            let name = e.file_name().into_string().unwrap();
+            name.starts_with(crate::nvram_ownership::UNUSED_CREATION_PREFIX)
+        })
+        .map(|e| e.path())
+        .collect()
+}
+
+fn suspend(id: &str, label: &str) -> PathBuf {
+    let root = crate::snapshots::snapshots_root(&vm_dir_for(id));
+    fs::create_dir_all(root.join("snap-one")).unwrap();
+    crate::snapshots::set_snapshot_label(&root, "snap-one", label).unwrap();
+    root
+}
+
+// These scenarios take the Mac's storage lease again and again, so each runs in its own
+// process (#2735/#2739), as the other lease scenarios in this file do.
+macro_rules! isolated_nvram_scenario {
+    ($name:ident, $worker:ident, $path:literal, $body:expr) => {
+        #[test]
+        fn $name() {
+            crate::manifest_store::test_run_isolated_fork_control($path);
+        }
+        #[test]
+        #[ignore = "isolated close-only custody scenario; invoked by its owning wrapper"]
+        fn $worker() {
+            with_temp_dir(|_| with_sheep_cli($body));
+            crate::manifest_store::test_fork_control_complete();
+        }
+    };
+}
+
+isolated_nvram_scenario!(
+    cold_start_gives_an_existing_mac_a_device_once_without_touching_its_disk,
+    cold_start_gives_an_existing_mac_a_device_once_without_touching_its_disk_isolated_worker,
+    "vm::tests::cold_start_gives_an_existing_mac_a_device_once_without_touching_its_disk_isolated_worker",
+    || {
+        let mac = eligible_mac_without_device();
+        record_guest_tools_installed(&mac.id, 7, true, true).unwrap();
+        let disk = PathBuf::from(mac.system_disk.clone().unwrap());
+        let disk_before = fs::metadata(&disk).unwrap();
+        let prefs = vm_dir_for(&mac.id).join("prefs");
+        let prefs_before = fs::read(&prefs).unwrap();
+        // A named snapshot does not hold it back: restoring one follows the snapshot.
+        suspend(&mac.id, "Before the update");
+
+        assert_eq!(cold_start_nvram(&mac.id), NvramAtStart::TurnedOn);
+
+        let on = get_profile(&mac.id).unwrap();
+        let launch = admit(&on).unwrap().expect("this start already has the device");
+        assert_eq!(Some(launch.id.as_str()), on.native_nvram_device.as_deref());
+        assert!(launch.create_transaction.is_some(), "the engine makes the store");
+        assert!(!on.native_nvram_disabled);
+        let tools = on.guest_tools_installed.as_ref().unwrap();
+        assert!(tools.cert_installed && !tools.tz_installed, "the time zone was in the old PRAM");
+        let disk_after = fs::metadata(&disk).unwrap();
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(
+            (disk_before.ino(), disk_before.len(), disk_before.mtime_nsec(), disk_before.ctime_nsec()),
+            (disk_after.ino(), disk_after.len(), disk_after.mtime_nsec(), disk_after.ctime_nsec())
+        );
+        assert_eq!(fs::read(&prefs).unwrap(), prefs_before);
+        // Once: the next start changes nothing and has nothing to tell.
+        assert_eq!(cold_start_nvram(&mac.id), NvramAtStart::Unchanged);
+        assert_eq!(get_profile(&mac.id).unwrap().native_nvram_device, on.native_nvram_device);
+        assert!(set_aside_folders(&mac.id).is_empty());
+    }
+);
+
+isolated_nvram_scenario!(
+    an_opt_out_survives_every_start_and_every_copy,
+    an_opt_out_survives_every_start_and_every_copy_isolated_worker,
+    "vm::tests::an_opt_out_survives_every_start_and_every_copy_isolated_worker",
+    || {
+        let mut req = native_nvram_request();
+        req.native_nvram = Some(false);
+        let declined = create_profile(&req).unwrap();
+        // Off in Settings on a Mac that never had a device, before its first start.
+        let late = eligible_mac_without_device();
+        assert!(set_native_nvram(&late.id, false).unwrap().native_nvram_disabled);
+        // Off in Settings on a Mac that has one.
+        let had = create_profile(&native_nvram_request()).unwrap();
+        set_native_nvram(&had.id, false).unwrap();
+        for source in [&declined, &late, &had] {
+            let copy = duplicate_profile(&source.id, "Copy").unwrap();
+            let spare = create_spare_mac_profile(&source.id, None).unwrap();
+            assert_eq!((copy.native_nvram_device, spare.native_nvram_device), (None, None));
+            for id in [&source.id, &copy.id, &spare.id] {
+                let before = get_profile(id).unwrap();
+                assert!(before.native_nvram_disabled, "Off is recorded for {id}");
+                assert_eq!(cold_start_nvram(id), NvramAtStart::Unchanged);
+                let after = get_profile(id).unwrap();
+                assert_eq!(after.native_nvram_device, before.native_nvram_device);
+                assert!(after.native_nvram_disabled);
+                assert_eq!(admit(&after).unwrap(), None, "it still starts without one");
+            }
+        }
+        // Changing one's mind works, and a start then finds it done.
+        let on = set_native_nvram(&declined.id, true).unwrap();
+        assert!(on.native_nvram_device.is_some() && !on.native_nvram_disabled);
+        assert_eq!(cold_start_nvram(&declined.id), NvramAtStart::Unchanged);
+        // A copy of a Mac nobody has decided about is not decided either.
+        let open = eligible_mac_without_device();
+        let copy = duplicate_profile(&open.id, "Open Copy").unwrap();
+        assert!(!copy.native_nvram_disabled);
+        assert_eq!(cold_start_nvram(&copy.id), NvramAtStart::TurnedOn);
+        // A start never changes a Spare Mac, so its spare has the device from the beginning.
+        let spare = create_spare_mac_profile(&open.id, None).unwrap();
+        assert!(admit(&spare).unwrap().is_some());
+        assert_eq!(cold_start_nvram(&spare.id), NvramAtStart::Unchanged);
+        // An older Spare Mac without one stays Off until its user turns it on. That one choice is
+        // enough, and the checks of a Spare Mac's start accept the result.
+        let old_spare = create_spare_mac_profile(&late.id, None).unwrap();
+        update_metadata(&old_spare.id, |vm| vm.native_nvram_disabled = false).unwrap();
+        assert_eq!(cold_start_nvram(&old_spare.id), NvramAtStart::Unchanged);
+        let on = set_native_nvram(&old_spare.id, true).unwrap();
+        let bundle = vm_dir_for(&on.id);
+        let prefs = crate::prefs::load_prefs(&bundle.join("prefs")).unwrap();
+        recheck_spare_mac_at_launch(&on, &bundle, &prefs).unwrap();
+        assert!(admit(&on).unwrap().is_some());
+    }
+);
+
+isolated_nvram_scenario!(
+    a_suspended_mac_gets_its_device_only_after_that_session_is_gone,
+    a_suspended_mac_gets_its_device_only_after_that_session_is_gone_isolated_worker,
+    "vm::tests::a_suspended_mac_gets_its_device_only_after_that_session_is_gone_isolated_worker",
+    || {
+        let mac = eligible_mac_without_device();
+        let snapshots = suspend(&mac.id, crate::snapshots::SUSPENDED_SNAPSHOT_NAME);
+        assert_eq!(cold_start_nvram(&mac.id), NvramAtStart::Unchanged);
+        let after = get_profile(&mac.id).unwrap();
+        assert_eq!((after.native_nvram_device, after.native_nvram_disabled), (None, false));
+        assert!(!vm_dir_for(&mac.id).join(crate::nvram_ownership::STATE_DIR).exists());
+        fs::remove_dir_all(snapshots).unwrap();
+        assert_eq!(cold_start_nvram(&mac.id), NvramAtStart::TurnedOn);
+    }
+);
+
+isolated_nvram_scenario!(
+    macs_that_cannot_have_it_are_left_alone,
+    macs_that_cannot_have_it_are_left_alone_isolated_worker,
+    "vm::tests::macs_that_cannot_have_it_are_left_alone_isolated_worker",
+    || {
+        // An Old World Mac as the assistant makes it.
+        let old = create_profile(&sample_request()).unwrap();
+        assert_eq!(cold_start_nvram(&old.id), NvramAtStart::Unchanged);
+        let old = set_native_nvram(&old.id, false).unwrap();
+        assert!(old.native_nvram_device.is_none() && !old.native_nvram_disabled);
+        assert!(native_nvram_status(&old).unavailable.unwrap().contains("Mac OS 9.2.2 Macs"));
+
+        let changes: [(&str, Option<&str>, fn(&mut VmProfile)); 6] = [
+            ("no own system disk", Some("its own system disk"), |vm| {
+                vm.storage_topology = Some(NEWWORLD_STORAGE_LEGACY_COMBINED_V1.into());
+            }),
+            ("9.2.1", Some("only for Mac OS 9.2.2."), |vm| vm.os_target = Some("macos921".into())),
+            ("own ROM", Some("not a custom ROM"), |vm| vm.rom_override = Some("/custom.rom".into())),
+            ("other ROM", Some("not a custom ROM"), |vm| {
+                vm.media_rom.as_mut().unwrap().family = "v02.27".into();
+            }),
+            // These two can have one in principle, but not at this start.
+            ("Spare Mac", None, |vm| vm.disposable = true),
+            ("New Classic", None, |vm| {
+                vm.system_architecture = Some(crate::system_architecture::NEWCLASSIC.into());
+            }),
+        ];
+        for (name, reason, change) in changes {
+            let mac = eligible_mac_without_device();
+            update_metadata(&mac.id, change).unwrap();
+            let before = serde_json::to_value(get_profile(&mac.id).unwrap()).unwrap();
+            assert_eq!(cold_start_nvram(&mac.id), NvramAtStart::Unchanged, "{name}");
+            if reason.is_some() {
+                // Off has nothing to record here, or a later fix of the Mac would stay without.
+                set_native_nvram(&mac.id, false).unwrap();
+            }
+            let after = get_profile(&mac.id).unwrap();
+            assert!(after.native_nvram_device.is_none() && !after.native_nvram_disabled, "{name}");
+            assert_eq!(serde_json::to_value(&after).unwrap(), before, "{name}");
+            let shown = native_nvram_status(&after).unavailable;
+            assert_eq!(shown.is_some(), reason.is_some(), "{name}");
+            if let Some(reason) = reason {
+                assert!(shown.unwrap().contains(reason), "{name}");
+            }
+        }
+        // The assistant sends false for a Mac that cannot have one; that is not an opt-out.
+        let mut req = native_nvram_request();
+        req.rom_override = "/Users/me/custom.rom".into();
+        req.native_nvram = Some(false);
+        assert!(!create_profile(&req).unwrap().native_nvram_disabled);
+    }
+);
+
+isolated_nvram_scenario!(
+    a_failed_switch_on_leaves_the_mac_as_it_was_and_the_next_start_tries_again,
+    a_failed_switch_on_leaves_the_mac_as_it_was_and_the_next_start_tries_again_isolated_worker,
+    "vm::tests::a_failed_switch_on_leaves_the_mac_as_it_was_and_the_next_start_tries_again_isolated_worker",
+    || {
+        use std::os::unix::fs::PermissionsExt;
+        let mac = eligible_mac_without_device();
+        let bundle = vm_dir_for(&mac.id);
+        let starts_as_before = |what: &str| {
+            let after = get_profile(&mac.id).unwrap();
+            assert_eq!((&after.native_nvram_device, after.native_nvram_disabled), (&None, false), "{what}");
+            assert_eq!(admit(&after).unwrap(), None, "{what}: the Mac still starts");
+            assert!(!bundle.join(crate::nvram_ownership::STATE_DIR).exists(), "{what}");
+        };
+
+        // The library cannot be saved: the device exists by then and is renamed aside whole.
+        *TEST_MANIFEST_SAVE_ERROR.lock().unwrap() = true;
+        let outcome = cold_start_nvram(&mac.id);
+        *TEST_MANIFEST_SAVE_ERROR.lock().unwrap() = false;
+        let NvramAtStart::Failed(reason) = outcome else { panic!("{outcome:?}") };
+        assert!(reason.contains("injected manifest save failure"), "{reason}");
+        starts_as_before("library not saved");
+        let aside = set_aside_folders(&mac.id);
+        assert_eq!(aside.len(), 1);
+        assert_eq!(fs::read_dir(&aside[0]).unwrap().count(), 3, "renamed, not deleted");
+
+        // Hardly any space left. The small files of this attempt would still fit, but the engine's
+        // first write would not, and it then refuses every later start as well.
+        *TEST_AVAILABLE_SPACE.lock().unwrap() = Some(300 * 1024);
+        let outcome = cold_start_nvram(&mac.id);
+        *TEST_AVAILABLE_SPACE.lock().unwrap() = Some(TEST_FIXTURE_FREE_SPACE_BYTES);
+        let NvramAtStart::Failed(reason) = outcome else { panic!("{outcome:?}") };
+        assert!(reason.contains("free space"), "{reason}");
+        starts_as_before("no space");
+        assert_eq!(set_aside_folders(&mac.id).len(), 1, "nothing was written this time");
+
+        // The folder cannot be made at all.
+        fs::set_permissions(&bundle, fs::Permissions::from_mode(0o555)).unwrap();
+        let outcome = cold_start_nvram(&mac.id);
+        fs::set_permissions(&bundle, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(matches!(outcome, NvramAtStart::Failed(_)), "{outcome:?}");
+        starts_as_before("folder not made");
+
+        // An unfinished transition: nothing is written, whoever owns the marker finds it as it was.
+        for marker in [".nvram-recovery.pending", ".nvram-recovery.archive-id", crate::nvram_reset::MARKER] {
+            let lease = lock_storage(&mac.id).unwrap();
+            fs::write(bundle.join(marker), b"pending").unwrap();
+            let outcome = turn_on_native_nvram_at_start(&mac.id, &lease);
+            fs::remove_file(bundle.join(marker)).unwrap();
+            assert!(matches!(outcome, NvramAtStart::Failed(_)), "{marker}: {outcome:?}");
+            starts_as_before(marker);
+        }
+
+        assert_eq!(cold_start_nvram(&mac.id), NvramAtStart::TurnedOn, "the next start tries again");
+        assert!(admit(&get_profile(&mac.id).unwrap()).unwrap().is_some());
+    }
+);
+
+isolated_nvram_scenario!(
+    a_library_saved_with_an_error_keeps_the_device_it_names,
+    a_library_saved_with_an_error_keeps_the_device_it_names_isolated_worker,
+    "vm::tests::a_library_saved_with_an_error_keeps_the_device_it_names_isolated_worker",
+    || {
+        // The new library is in place but its save reports an error. Renaming the folder aside
+        // now would leave a Mac whose store is missing, which refuses every start.
+        let mac = eligible_mac_without_device();
+        let lease = lock_storage(&mac.id).unwrap();
+        test_manifest_stage_error(Some(crate::manifest_store::CommitStage::AfterRename));
+        let outcome = turn_on_native_nvram_at_start(&mac.id, &lease);
+        test_manifest_stage_error(None);
+        let on = get_profile(&mac.id).unwrap();
+        assert!(on.native_nvram_device.is_some(), "{outcome:?}");
+        assert_eq!(outcome, NvramAtStart::TurnedOn);
+        assert!(vm_dir_for(&mac.id).join(crate::nvram_ownership::STATE_DIR).exists());
+        assert!(set_aside_folders(&mac.id).is_empty());
+    }
+);
+
+isolated_nvram_scenario!(
+    an_interrupted_switch_on_never_stops_a_later_start,
+    an_interrupted_switch_on_never_stops_a_later_start_isolated_worker,
+    "vm::tests::an_interrupted_switch_on_never_stops_a_later_start_isolated_worker",
+    || {
+        // Every point a crash can leave behind, in the order the files are written.
+        let files = ["creation.json", "creation.intent.v1", "identity.json"];
+        for written in 0..=files.len() {
+            for last_is_partial in [false, true] {
+                let mac = eligible_mac_without_device();
+                let state = vm_dir_for(&mac.id).join(crate::nvram_ownership::STATE_DIR);
+                let lease = lock_storage(&mac.id).unwrap();
+                lease
+                    .begin_new_device(&vm_dir_for(&mac.id), crate::nvram_ownership::CONTEXT_DIGEST)
+                    .unwrap();
+                drop(lease);
+                for name in &files[written..] {
+                    fs::remove_file(state.join(name)).unwrap();
+                }
+                if last_is_partial && written > 0 {
+                    fs::write(state.join(files[written - 1]), b"{").unwrap();
+                }
+                let case = format!("{written} files, last partial: {last_is_partial}");
+                let profile = get_profile(&mac.id).unwrap();
+                assert!(admit(&profile).is_err(), "{case}: why this needs clearing at all");
+                // Resume and Restore clear it too, without turning anything on.
+                let lease = lock_storage(&mac.id).unwrap();
+                clear_unfinished_native_nvram(&profile, &lease);
+                assert_eq!(admit(&profile).unwrap(), None, "{case}");
+                assert_eq!(set_aside_folders(&mac.id).len(), 1, "{case}: nothing is deleted");
+                drop(lease);
+                assert_eq!(cold_start_nvram(&mac.id), NvramAtStart::TurnedOn, "{case}");
+            }
+        }
+    }
+);
+
+isolated_nvram_scenario!(
+    only_an_unused_creation_is_moved_and_a_store_never_is,
+    only_an_unused_creation_is_moved_and_a_store_never_is_isolated_worker,
+    "vm::tests::only_an_unused_creation_is_moved_and_a_store_never_is_isolated_worker",
+    || {
+        let extra: [(&str, fn(&Path)); 7] = [
+            // What an engine that opened this folder leaves first, then what it writes later.
+            ("owner.lock", |dir| fs::write(dir.join("owner.lock"), b"").unwrap()),
+            ("state.v1", |dir| fs::write(dir.join("state.v1"), b"PRAM").unwrap()),
+            ("receipt", |dir| fs::write(dir.join("creation-committed.json"), b"{}").unwrap()),
+            ("temporary", |dir| fs::write(dir.join(".pending-state"), b"PRAM").unwrap()),
+            ("unknown", |dir| fs::write(dir.join("notes.txt"), b"mine").unwrap()),
+            ("link", |dir| {
+                fs::remove_file(dir.join("identity.json")).unwrap();
+                std::os::unix::fs::symlink("/etc/hosts", dir.join("identity.json")).unwrap();
+            }),
+            ("folder", |dir| {
+                fs::remove_file(dir.join("identity.json")).unwrap();
+                fs::create_dir(dir.join("identity.json")).unwrap();
+            }),
+        ];
+        for (name, change) in extra {
+            let mac = eligible_mac_without_device();
+            let state = vm_dir_for(&mac.id).join(crate::nvram_ownership::STATE_DIR);
+            let lease = lock_storage(&mac.id).unwrap();
+            lease
+                .begin_new_device(&vm_dir_for(&mac.id), crate::nvram_ownership::CONTEXT_DIGEST)
+                .unwrap();
+            drop(lease);
+            change(&state);
+            let before = state_names(&mac.id);
+            let outcome = cold_start_nvram(&mac.id);
+            assert!(matches!(outcome, NvramAtStart::Failed(_)), "{name}: {outcome:?}");
+            assert_eq!(state_names(&mac.id), before, "{name} stays");
+            assert!(set_aside_folders(&mac.id).is_empty(), "{name}");
+            assert!(admit(&get_profile(&mac.id).unwrap()).is_err(), "{name} refuses as before");
+        }
+        // A Mac that names its device is never a candidate, used or not.
+        let bound = create_profile(&native_nvram_request()).unwrap();
+        let lease = lock_storage(&bound.id).unwrap();
+        clear_unfinished_native_nvram(&bound, &lease);
+        assert_eq!(state_names(&bound.id).len(), 3);
+        // A pending Reset PRAM owns the folder, whatever it holds.
+        let mac = eligible_mac_without_device();
+        let bundle = vm_dir_for(&mac.id);
+        let lease = lock_storage(&mac.id).unwrap();
+        fs::create_dir(bundle.join(crate::nvram_ownership::STATE_DIR)).unwrap();
+        fs::write(bundle.join(crate::nvram_reset::MARKER), b"pending").unwrap();
+        clear_unfinished_native_nvram(&mac, &lease);
+        assert!(bundle.join(crate::nvram_ownership::STATE_DIR).exists());
+    }
+);
+
+isolated_nvram_scenario!(
+    os93_setup_gives_a_mac_that_is_due_its_device_with_the_setup_or_changes_nothing,
+    os93_setup_gives_a_mac_that_is_due_its_device_with_the_setup_or_changes_nothing_isolated_worker,
+    "vm::tests::os93_setup_gives_a_mac_that_is_due_its_device_with_the_setup_or_changes_nothing_isolated_worker",
+    || {
+        // Settings shows "On" for such a Mac, and the start after this step would give it the
+        // device, so refusing it here only sent its user away for one more start.
+        let cd = vm_library_dir().join("Mac OS 9.2.2.iso");
+        fs::write(&cd, b"checked by the caller").unwrap();
+        let cd = cd.to_str().unwrap();
+        let ready = || {
+            let mac = eligible_mac_without_device();
+            update_metadata(&mac.id, |vm| {
+                vm.machine_capability = Some("enhanced".into());
+                vm.newworld_boot_role = Some(NEWWORLD_BOOT_INSTALLED.into());
+            })
+            .unwrap();
+            get_profile(&mac.id).unwrap()
+        };
+        let mac = ready();
+        let begin = || begin_os93_setup(&mac.id, cd, &lock_storage(&mac.id).unwrap());
+        let unchanged = |what: &str| {
+            let after = get_profile(&mac.id).unwrap();
+            assert_eq!(
+                serde_json::to_value(&after).unwrap(),
+                serde_json::to_value(&mac).unwrap(),
+                "{what}"
+            );
+            assert_eq!(admit(&after).unwrap(), None, "{what}: the Mac still starts");
+        };
+
+        // A device that cannot be made leaves neither half behind, and says why.
+        *TEST_MANIFEST_SAVE_ERROR.lock().unwrap() = true;
+        let refused = begin();
+        *TEST_MANIFEST_SAVE_ERROR.lock().unwrap() = false;
+        assert!(refused.unwrap_err().contains("injected manifest save failure"));
+        unchanged("library not saved");
+        *TEST_AVAILABLE_SPACE.lock().unwrap() = Some(300 * 1024);
+        let refused = begin();
+        *TEST_AVAILABLE_SPACE.lock().unwrap() = Some(TEST_FIXTURE_FREE_SPACE_BYTES);
+        let refused = refused.unwrap_err();
+        assert!(refused.contains("free space"), "{refused}");
+        unchanged("no space");
+
+        // One save: after a crash between two, the Mac would have one half without the other.
+        let saves = || TEST_MANIFEST_SAVES.load(std::sync::atomic::Ordering::Relaxed);
+        let before = saves();
+        let pending = begin().unwrap();
+        assert_eq!(saves() - before, 1);
+        assert_eq!(pending.os93_setup, Some(Os93Setup::Pending));
+        assert!(pending.boots_native_newworld_installer());
+        assert!(admit(&pending).unwrap().is_some(), "the start that follows has the device");
+        require_os93_machine(&pending).unwrap();
+        assert_eq!(cold_start_nvram(&mac.id), NvramAtStart::Unchanged, "once");
+
+        // A recorded Off is the user's answer: refused, with the way to change it.
+        let off = ready();
+        set_native_nvram(&off.id, false).unwrap();
+        let why = begin_os93_setup(&off.id, cd, &lock_storage(&off.id).unwrap()).unwrap_err();
+        assert!(why.contains("turn on Remember PRAM settings"), "{why}");
+        let off = get_profile(&off.id).unwrap();
+        assert_eq!((off.native_nvram_device, off.os93_setup), (None, None));
+        // The launch itself accepts no promise: without the device its Restart finds no hard disk.
+        assert!(require_os93_machine(&ready()).is_err());
+    }
+);
 
 #[test]
 // #2681: this scenario acquires a close-only TransitionLease (or storage lock) and

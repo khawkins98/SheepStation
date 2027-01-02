@@ -4,7 +4,7 @@ pub use sheepstation_core::{
     mac_pointer, machine_capability, machine_type, manifest_store, mcp, media_devices, media_health,
     media_ops, native_launcher, native_target, newclassic_snapshot, ns_flock, nvram_cli, nvram_ownership,
     nvram_reset, package_admission, package_install, prefs, printer, ram_policy, rpc_client,
-    sheeppkg_v2, sheepvm_import, shutdown_watch, snapshots,
+    sheeppkg_v2, sheepvm_import, shutdown_watch, snapshot_state, snapshots,
     software_update, staging_ops, system_architecture, unclassic_model, unclassic_runtime, upgrade_disc,
     vde_setup, volumes,
 };

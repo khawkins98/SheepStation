@@ -2,8 +2,9 @@
 
 Native NVRAM gives each emulated Mac OS 9.2.2 Mac its own persistent settings chip (PRAM), so
 settings such as the highlight colour survive Restart and quit, like a real Mac. Before it, the
-guest had no NVRAM service and every PRAM read returned zero. SiliconSheep turns it on by default
-for eligible new 9.2.2 Macs ("Remember PRAM settings"). The emulator switch is
+guest had no NVRAM service and every PRAM read returned zero. SheepStation turns it on for every
+eligible 9.2.2 Mac whose user did not choose Off ("Remember PRAM settings"): a new one when it is
+created, an older one at its next cold start. The emulator switch is
 `NS_NVRAM_NATIVE_WIRE=1`, plus a launch handoff that the app or `sheep` supplies.
 To test it, run `NVRAM_SYSTEM=<installed 9.2.2 disk> tools/gates.sh nvram` (`make e2e-nvram`).
 See [TESTING](../TESTING.md#native-nvram-regression). Users should read the
@@ -127,7 +128,8 @@ Sleep ("some system software is missing").
 | **One bank damaged** | The guest plugin picks the other valid bank. | VERIFIED once (S5) |
 | **Store damaged or missing** | Typed refusal before OF/READY. Bytes are preserved; ordinary launch never formats, falls back to `previous.v1` or resets. Explicit Reset PRAM is separate. | VERIFIED (S5: both banks invalid, current missing, both missing with receipt, outer payload changed) |
 | **Explicit Reset PRAM** | Stopped owner archives existing bytes and selects a new typed device. Only the engine formats genesis; no defaults or bank bytes are written by the app. | Offline owner crash/fault controls; live acceptance belongs to the maintained reset stage. |
-| **Existing wire-off Mac** | There is no import from the legacy XPRAM file. A new native device starts from guest factory defaults. | VERIFIED once (S5) |
+| **Existing wire-off Mac** | There is no import from the legacy XPRAM file. A new native device starts from guest factory defaults. | VERIFIED once (S5). The switch-on at a cold start: VERIFIED once, 2027-01-02, for a Mac that the rc.5 app had made without a device; its clock stayed right during sleep |
+| **Resume / restore a snapshot** | The engine refuses a state whose NVRAM section does not match the wire, in both directions (`native_wire_restore_active_bank`). The app reads the section list first and opens a state without the section with the wire off, so a session from before the device keeps working. | VERIFIED 2027-01-02 through the app's launch path, v02.28 x a private clone of `disk-bench-clean`, desktop type: a state saved without the device restored on a Mac that has one, and so did the states saved in that session and in the next one (one run each). Without the check the same state was refused (1 of 1). A state saved with the device restored with it |
 
 Packets: `/Users/Shared/macemu/dumps/nvram-s3-20261030/`, `nvram-s5-20261031/`,
 `nvram-black-s4c-20261031/`, `nvram-wire-quiet-20261031/`, `nvram-optin-live-20261031/`. Hashes
@@ -136,7 +138,7 @@ and exact source/binary identities are recorded in
 
 ### Product states (SiliconSheep)
 
-Merged in [#2759](https://github.com/khawkins98/NewSheep/issues/2759) (`6fe519ba`). The contract, including the manifest fields `native_nvram_device`
+Merged in [#2759](https://github.com/khawkins98/NewSheep/issues/2759) (`6fe519ba`); every eligible Mac since 9.4. The contract, including the manifest fields `native_nvram_device`
 and `native_nvram_disabled`, is owned by
 [NVRAM-NATIVE-WIRE: SiliconSheep](NVRAM-NATIVE-WIRE.md#siliconsheep-remember-pram-settings).
 The user-facing wording is in the
@@ -145,13 +147,15 @@ The user-facing wording is in the
 | State or action | Behaviour |
 |---|---|
 | **Eligibility** | New World, Mac OS 9.2.2, its own system disk, and the v02.28 ROM discovered from its own installer or disk (no ROM override). Ineligible Macs show the setting disabled with a reason. |
-| **New eligible Mac** | **Remember PRAM settings** defaults **On**. Creation binds a new device (Create row above). |
-| **Existing Mac** | Keeps its current state. It can be switched on or off. |
+| **New eligible Mac** | **Remember PRAM settings** defaults **On**. Creation binds a new device (Create row above). An opt-out in the assistant is recorded as the user's Off. |
+| **Existing Mac without a device and without an Off** | Gets a device at its next cold start, under the start's own bundle lease and through the same code as the switch. The app says so once. Setting up OS 9.3 on it gives it the device in that step instead. A failure of the app, including less than 16 MB of free space, leaves the Mac as it was: it starts on the legacy path, the app says why, and the next cold start tries again. Never while the Mac runs, is suspended or has an unfinished transition; no disk is touched. |
+| **Off, with or without a device** | Stays Off at every start and in every copy. |
 | **Switch** | Mac Settings → PRAM (**Remember PRAM settings**), **On (recommended)** / **Off**, only while shut down. Each change is confirmed. |
-| **Off on a bound Mac** | The launch omits the wire and handoff (legacy path). The `nvram-state/` store is kept byte-for-byte, and the binding is retained. |
+| **Off on a bound Mac** | The launch omits the wire and handoff (legacy path). The `nvram-state/` store is kept byte-for-byte, and the binding is retained. States and snapshots saved with the device are refused until it is On again. |
+| **State or snapshot saved without the device** | Opens without the wire, whatever the Mac has now, and so do the states saved in that session. The store is untouched; the next cold start uses it again. An unreadable or unknown `state.bin` is not interpreted: the launch is unchanged and the engine gives its own refusal. |
 | **On again** | Reuses the kept store. On a never-on Mac it creates a fresh device; nothing is imported from the legacy XPRAM file. |
 | **Refused start** | Missing, damaged or foreign store: launch refuses; **Off** preserves the current store, while **Reset PRAM** archives it and binds a fresh device. Saved bytes are kept. Whether the app prominently surfaces an in-emulator refusal that happens after start is **UNMEASURED**. |
-| **Duplicate** | The PRAM is not copied. A copy of an On Mac is On with a **fresh device**; a copy of an Off Mac is Off. |
+| **Duplicate** | The PRAM is not copied. A copy of an On Mac is On with a **fresh device**; a copy of an Off Mac is Off, also when that Mac never had a device. |
 | **Disk-only Restore** | Allowed, on or off; it replaces only the disk and leaves `nvram-state` untouched. Full-state restore has no app command. **Policy migration still refuses native Macs.** |
 | **Reset PRAM** | Mac Settings → PRAM (**Reset PRAM…**), stopped Mac only, explicit confirmation. Archives the exact old namespace and replaces only the native device binding. Engine creates genesis on next native launch; disk preferences may reapply appearance. Interrupted reset resumes the same nonce or preserves a typed refusal; [reset owner contract](NVRAM-COLD-RECOVERY.md#explicit-stopped-mac-reset-owner). |
 
@@ -177,6 +181,8 @@ In a SiliconSheep bundle:
 - `<bundle>/nvram-state/` is the device namespace:
   - App-owned: `identity.json`, `creation.json`, `creation.intent.v1`.
   - Engine-owned: `state.v1`, `previous.v1`, `owner.lock`, `creation-committed.json`.
+- `<bundle>/.nvram-unused.<32 hex>/` is a creation that no Mac was ever bound to, moved aside by the
+  app ([rule](NVRAM-PRODUCT-OWNERSHIP.md#identity-and-creation)). It holds no PRAM.
 
 The legacy HOME `.sheepshaver_nvram` XPRAM file is still written as before. The v02.28 guest
 does not read it, and the native device does not import it.

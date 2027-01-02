@@ -694,8 +694,9 @@ pub struct VmProfile {
     ///
     /// Technical: the 32-hex device id of the bundle's `nvram-state` creation journal. It is
     /// written only by an explicit new-device transition: `create_profile` (on by default
-    /// for an eligible new Mac), `set_native_nvram(.., true)` on a Mac without one, or
-    /// Duplicate (which gives the copy a FRESH device). A present, enabled value routes every
+    /// for an eligible new Mac), `set_native_nvram(.., true)` on a Mac without one, the next
+    /// cold start of a Mac without one (native_nvram_start.rs), or Duplicate (which gives the
+    /// copy a FRESH device). A present, enabled value routes every
     /// launch through `nvram_ownership::admit_launch`'s typed handoff (NS_NVRAM_NATIVE_WIRE=1
     /// plus the inherited lock FD); absent keeps the legacy launch guard exactly. Kept as
     /// text, not a parsed DeviceId, so one damaged record refuses only that Mac's launch
@@ -703,11 +704,12 @@ pub struct VmProfile {
     /// Plain terms: the Mac keeps its PRAM in its own NVRAM like a real Mac.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub native_nvram_device: Option<String>,
-    /// The user's explicit "Remember PRAM settings: Off" for a Mac that has a device.
-    /// The device and its store are RETAINED (never deleted); launches skip the handoff and
-    /// use the legacy PRAM file, and turning it back on reuses the same device. False is
-    /// written as absence. Meaningless (and ignored) without `native_nvram_device`.
-    /// Written as absence when false. Meaningless without `native_nvram_device`.
+    /// The user's explicit "Remember PRAM settings: Off". Written as absence when false.
+    /// With a device: the device and its store are RETAINED (never deleted); launches skip the
+    /// handoff and use the legacy PRAM file, and turning it back on reuses the same device.
+    /// Without a device: the user opted out before the Mac had one (New Mac assistant, Settings
+    /// or the copy of an Off Mac), so no start gives it one. Neither device nor this flag means
+    /// that nobody has chosen yet, and the next cold start gives an eligible Mac its device.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub native_nvram_disabled: bool,
     /// #3769: last Guest Tools disc and component versions inserted into this Mac, used to
@@ -865,7 +867,8 @@ pub struct CreateVmRequest {
     pub install_unclassic: bool,
     /// "Remember PRAM settings" for this NEW Mac (#2681). None (absent) means the product
     /// default: on when the Mac is eligible, off otherwise. Some(true) requires eligibility
-    /// and refuses with the reason; Some(false) is an explicit opt-out.
+    /// and refuses with the reason; Some(false) is the user's opt-out and is remembered
+    /// (`native_nvram_disabled`), so a later start does not turn it on.
     #[serde(default)]
     pub native_nvram: Option<bool>,
     /// SheepSSL choice for this NEW Mac (#3757): `auto`, `on` or `off`. Absent means Automatic.
@@ -1353,6 +1356,9 @@ fn fixture_library_dir() -> Result<PathBuf, &'static str> {
 }
 #[cfg(any(test, feature = "test-support"))]
 static TEST_MANIFEST_SAVE_ERROR: Mutex<bool> = Mutex::new(false);
+/// Saves that reached the library file, for changes that must be one save.
+#[cfg(any(test, feature = "test-support"))]
+static TEST_MANIFEST_SAVES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 // Pretend the host has this much free space. Why: tests that build a native 9.2.2 Mac
 // hit the real free-space preflight (4 GiB disk + 0.25 GiB headroom), so they failed
 // on CI runners with ~2 GiB free even though they test something else entirely.
@@ -1588,6 +1594,8 @@ pub(in crate::vm) fn save_manifest_with_policy_permit(
             "injected manifest save failure".into(),
         ));
     }
+    #[cfg(any(test, feature = "test-support"))]
+    TEST_MANIFEST_SAVES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let callback = |stage: crate::manifest_store::CommitStage| {
         // The short library lock follows any bundle/Store lease. Policy marker
         // publication takes this same lock, so metadata-only writers cannot slip
@@ -2354,6 +2362,9 @@ pub fn create_profile_with_installer(
         // Default-on only where it is qualified; an ineligible default silently stays off.
         (None, unavailable) => unavailable.is_none(),
     };
+    // An ineligible Mac has nothing to opt out of. Recording the request there would keep it off
+    // for good if the Mac became eligible later, a choice its user never made.
+    let declines_native_nvram = req.native_nvram == Some(false) && unavailable.is_none();
     if req.os93_installer.is_some() && !wants_native_nvram {
         return Err("Turn on Remember PRAM settings and use the universal 9.2.2 CD to install OS 9.3.".into());
     }
@@ -2670,7 +2681,7 @@ pub fn create_profile_with_installer(
         startup_sound_name,
         writable_volumes: Vec::new(),
         native_nvram_device,
-        native_nvram_disabled: false,
+        native_nvram_disabled: declines_native_nvram,
         guest_tools_seen: None,
         guest_tools_installed: None,
         guest_tools_prompt_dismissed: false,
@@ -2758,14 +2769,15 @@ pub fn native_nvram_status(profile: &VmProfile) -> NativeNvramStatus {
 ///
 /// * Off -> On, no device yet (a legacy Mac): a NEW device. Nothing is imported from the
 ///   legacy PRAM file (S5 arm D); Mac OS writes its own factory defaults on next start.
-///   A namespace that exists without a binding is unknown state and refuses unchanged.
+///   A namespace without a binding is renamed aside when it holds only the app's own unused
+///   creation files; anything else is unknown state and refuses unchanged.
 /// * Off -> On, retained device: clears the Off flag; the same store is used again.
 ///   Launch admission still validates it and refuses (with the remedy) if it is damaged.
 /// * On -> Off: records Off only. The store is retained byte-for-byte; nothing is deleted.
+/// * Off on a Mac without a device: records the opt-out, so its next start does not turn it on.
+///   A Mac that cannot have a device has nothing to record.
 ///
-/// Ordering for a new device: the intent is created first, then one manifest save binds
-/// it. A failed save leaves an unbound namespace, which every launch and a retried On
-/// refuse rather than adopt; this is a stated limit, not silent recovery.
+/// Ordering for a new device: see `bind_new_native_nvram`.
 pub fn set_native_nvram(id: &str, on: bool) -> Result<VmProfile, String> {
     let lease = lock_storage(id)?;
     let profile = get_profile(id)?;
@@ -2781,22 +2793,15 @@ pub fn set_native_nvram(id: &str, on: bool) -> Result<VmProfile, String> {
             if let Some(reason) = profile_native_nvram_unavailable_reason(&profile) {
                 return Err(format!("Remember PRAM settings is unavailable for this Mac: {reason}"));
             }
-            crate::nvram_ownership::require_legacy_bundle(&bundle, "turn on Remember PRAM settings")?;
-            let journal = lease
-                .begin_new_device(&bundle, crate::nvram_ownership::CONTEXT_DIGEST)
-                .map_err(|e| format!("Could not create this Mac's NVRAM device: {e}"))?;
-            let device = journal.identity.id.as_str().to_string();
-            update_metadata(id, |vm| {
-                vm.native_nvram_device = Some(device);
-                vm.native_nvram_disabled = false;
-            })?;
+            bind_new_native_nvram(id, &lease, |_| {})?;
         }
-        (false, true) => {
-            if !profile.native_nvram_disabled {
+        (false, has_device) => {
+            let can_have_one =
+                has_device || profile_native_nvram_unavailable_reason(&profile).is_none();
+            if can_have_one && !profile.native_nvram_disabled {
                 update_metadata(id, |vm| vm.native_nvram_disabled = true)?;
             }
         }
-        (false, false) => {}
     }
     drop(lease);
     get_profile(id)
@@ -3886,7 +3891,8 @@ fn clone_bundle_profile(
     // (copy_dir_recursive skips `nvram-state`): one device id must name exactly one Store.
     // The copy gets a FRESH device when the source has Remember PRAM settings on, so Mac
     // OS writes factory PRAM defaults on the copy's first start. A source with it off
-    // yields a copy without a device (the legacy PRAM file is copied, as before).
+    // yields a copy without a device (the legacy PRAM file is copied, as before) that keeps
+    // the Off: without it, the copy's first start would turn on what its user turned off.
     // An UNBOUND namespace is still unknown state and refuses exactly as before.
     if source.native_nvram_device.is_some() {
         crate::nvram_ownership::require_settled_bundle(&vm_dir_for(id), "Duplicate")?;
@@ -4048,7 +4054,7 @@ fn clone_bundle_profile(
         writable_volumes: duplicated_volumes(source.writable_volumes, &source_dir, &dest_dir),
         // A copy never inherits an NVRAM device: one device id must name one Store.
         native_nvram_device: copy_device,
-        native_nvram_disabled: false,
+        native_nvram_disabled: source.native_nvram_disabled,
         guest_tools_seen: source.guest_tools_seen,
         guest_tools_installed: duplicated_installed,
         guest_tools_prompt_dismissed: source.guest_tools_prompt_dismissed,
@@ -4489,6 +4495,10 @@ pub use backups::*;
 #[path = "vm/spare.rs"]
 mod spare;
 pub use spare::*;
+
+#[path = "vm/native_nvram_start.rs"]
+mod native_nvram_start;
+pub use native_nvram_start::*;
 
 pub fn delete_profile(id: &str) -> Result<(), String> {
     // Whole-Mac deletion removes the bundle that owns handover/recovery artifacts. Use the same

@@ -984,7 +984,11 @@ pub fn create_spare_mac_profile(id: &str, new_name: Option<&str>) -> Result<VmPr
         return Err("Spare Mac name cannot contain control characters.".into());
     }
 
-    let copy_gets_device = source.native_nvram_device.is_some() && !source.native_nvram_disabled;
+    // A source that is due its own device at its next start has a spare that starts with one: a
+    // start never adds one to a Spare Mac (native_nvram_start.rs). No saved session is copied
+    // into a spare, so there is none that would need the Mac without it.
+    let copy_gets_device = (source.native_nvram_device.is_some() && !source.native_nvram_disabled)
+        || native_nvram_due(&source);
     let new_id = make_vm_id(&spare_name);
     let dest_dir = vm_library_dir().join(&new_id);
     if fs::symlink_metadata(&dest_dir).is_ok() {
@@ -1132,7 +1136,7 @@ pub fn create_spare_mac_profile(id: &str, new_name: Option<&str>) -> Result<VmPr
         startup_sound_name: source.startup_sound_name,
         writable_volumes: duplicated_volumes(source.writable_volumes, &source_dir, &dest_dir),
         native_nvram_device: copy_device,
-        native_nvram_disabled: false,
+        native_nvram_disabled: source.native_nvram_disabled,
         guest_tools_seen: source.guest_tools_seen,
         guest_tools_installed: spare_installed,
         guest_tools_prompt_dismissed: source.guest_tools_prompt_dismissed,

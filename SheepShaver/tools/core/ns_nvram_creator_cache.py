@@ -98,6 +98,10 @@ KEY_PATHSPECS = (
     "SheepShaver/tools/sheeplib/catalog-seed.json",
     "SheepShaver/tools/guest-tools/sheepstation-apps-disc.lock.json",
     "SheepShaver/tools/core/sheep",  # main.rs embeds the launcher via top-level symlink
+    # snapshot_state.rs pins the engine's saved-state format with these in its tests. They do not
+    # reach the release binary; keying them keeps "every include is keyed" free of exceptions.
+    "SheepShaver/src/machine/vm_snapshot.cpp",
+    "SheepShaver/tools/fixtures/formats",
 )
 
 # Environment that changes what cargo, cc or vite emit. Values enter the key.

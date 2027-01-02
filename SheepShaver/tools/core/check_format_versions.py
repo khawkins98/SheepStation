@@ -11,6 +11,7 @@ import json
 import posixpath
 import re
 import struct
+import zlib
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -34,6 +35,8 @@ REQUIRED_FIXTURES = (
     "snapshot-manifest-v1.json",
     "nvram-store-v1.bin",
     "state-header-v1.bin",
+    "state-sections-1-7-v1.bin",
+    "state-sections-1-8-v1.bin",
 )
 
 ROW_VMS = "| **Library manifest (`vms.json`)** |"
@@ -378,6 +381,35 @@ FORMAT_SPECS: tuple[FormatSpec, ...] = (
         inventory_tokens=("vm_snapshot_runtime.cpp", "`schema_version = 1`", "`1`"),
         compat_tokens=("`schema_version: 1`",),
     ),
+    # The app reads this one section id to decide how to launch a restore (snapshot_state.rs), so
+    # the engine and the app must agree on it. Widening either side needs the other.
+    FormatSpec(
+        format_id="snapshot_nvram_section_id_h",
+        source_path="SheepShaver/src/include/vm_snapshot.h",
+        pattern=r"kNativeNvram\s*=\s*(\d+)u,",
+        expected="8",
+        row_prefix=ROW_SNAPSHOT,
+        row_column="stamp",
+        inventory_tokens=("section id `8`",),
+    ),
+    FormatSpec(
+        format_id="snapshot_nvram_section_id_rs",
+        source_path="SheepStation/core/src/snapshot_state.rs",
+        pattern=r"const NATIVE_NVRAM_SECTION_ID:\s*u32\s*=\s*(\d+);",
+        expected="8",
+        row_prefix=ROW_SNAPSHOT,
+        row_column="stamp",
+        inventory_tokens=("section id `8`", "snapshot_state.rs"),
+    ),
+    FormatSpec(
+        format_id="snapshot_state_format_version_rs",
+        source_path="SheepStation/core/src/snapshot_state.rs",
+        pattern=r"const STATE_FORMAT_VERSION:\s*u32\s*=\s*(\d+);",
+        expected="1",
+        row_prefix=ROW_SNAPSHOT,
+        row_column="version",
+        inventory_tokens=("snapshot_state.rs",),
+    ),
     FormatSpec(
         format_id="pdf_converter_schema_version",
         source_path="SheepStation/core/src/printer.rs",
@@ -711,6 +743,24 @@ def _validate_state_header(path: Path) -> None:
         raise ValueError("state-header-v1.bin: trailing SHA-256 mismatch")
 
 
+def _validate_state_sections(last_id: int) -> Callable[[Path], None]:
+    """A state written by the engine's StateTlvWriter: section n holds n bytes of value n."""
+    def validate(path: Path) -> None:
+        _validate_state_header(path)
+        raw = path.read_bytes()
+        offset, ids = 24, []
+        while offset < len(raw) - 32:
+            section, schema, length, crc = struct.unpack_from("<IIII", raw, offset)
+            payload = raw[offset + 16:offset + 16 + length]
+            if schema != 1 or payload != bytes([section]) * section or zlib.crc32(payload) != crc:
+                raise ValueError(f"{path.name}: invalid section {section}")
+            ids.append(section)
+            offset += 16 + length
+        if ids != list(range(1, last_id + 1)) or struct.unpack_from("<I", raw, 16)[0] != last_id:
+            raise ValueError(f"{path.name}: expected sections 1..{last_id}, found {ids}")
+    return validate
+
+
 FIXTURE_VALIDATORS: dict[str, Callable[[Path], None]] = {
     "vms-legacy-array.json": _validate_vms_legacy_array,
     "vms-schema2.json": _validate_vms_schema2,
@@ -723,6 +773,8 @@ FIXTURE_VALIDATORS: dict[str, Callable[[Path], None]] = {
     "snapshot-manifest-v1.json": _validate_snapshot_manifest,
     "nvram-store-v1.bin": _validate_nvram_store,
     "state-header-v1.bin": _validate_state_header,
+    "state-sections-1-7-v1.bin": _validate_state_sections(7),
+    "state-sections-1-8-v1.bin": _validate_state_sections(8),
 }
 
 
