@@ -339,6 +339,9 @@ pub(crate) fn test_local_release_failure(fail: bool) {
 /// the ROM's bank generation. Only the engine can validate a Store envelope.
 pub const MACHINE_CONTRACT: &str = "core99-mt28f008b3-bottom-x8-v1";
 pub const STATE_DIR: &str = "nvram-state";
+/// An interrupted switch-on that nothing ever used (`set_aside_unused_creation`). Kept for
+/// inspection; no code reads it back.
+pub const UNUSED_CREATION_PREFIX: &str = ".nvram-unused.";
 
 pub const CONTEXT_POLICY: &str = "newsheep-core99-parameter-only-erased-context-v1";
 pub const CONTEXT_DIGEST: &str = "6b50f4c4631bf4394a8c120c27dc65fb290f6ccb1d46fc7dc721973dbed10571";
@@ -583,7 +586,8 @@ impl TransitionLease {
     }
     /// Explicit, unexposed new-device transition. Never called by profile load,
     /// rename, missing-file recovery or a formatter. create_dir is the namespace
-    /// reservation; any failure retains artifacts for inspection, not rollback.
+    /// reservation; any failure retains artifacts for inspection, not rollback
+    /// (`set_aside_unused_creation` renames an unused one before the next attempt).
     pub fn begin_new_device(
         &self,
         bundle: &Path,
@@ -597,6 +601,39 @@ impl TransitionLease {
         File::open(bundle)?.sync_all()?;
         write_creation_records(&dir, &journal)?;
         Ok(journal)
+    }
+    /// Rename a creation that no Mac and no engine ever used out of the way, so the bundle is
+    /// again what it was before the attempt. Returns whether a folder was moved.
+    ///
+    /// The CALLER must have seen that the profile binds no device. Here the folder may hold only
+    /// the three files `write_creation_records` makes: an engine that opens a store creates
+    /// `owner.lock` first (nvram_store_unix.cpp, Store::open), so such a folder keeps refusing
+    /// as before, as does one with any name this app does not know. It is renamed, never
+    /// deleted: a mistake here costs a rename back, not a Mac's settings.
+    pub(crate) fn set_aside_unused_creation(&self, bundle: &Path) -> io::Result<bool> {
+        self.owns_bundle(bundle)?;
+        let dir = match state_directory(bundle) {
+            Ok(dir) => dir,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(e),
+        };
+        // A pending Reset PRAM or recovery owns this folder, whatever it holds.
+        require_no_recovery_marker(bundle)?;
+        require_no_full_state_transition(bundle).map_err(invalid)?;
+        for entry in std::fs::read_dir(&dir)? {
+            let entry = entry?;
+            let ours = matches!(
+                entry.file_name().to_str(),
+                Some("creation.json" | "creation.intent.v1" | "identity.json")
+            );
+            if !ours || !entry.file_type()?.is_file() {
+                return Ok(false);
+            }
+        }
+        let aside = format!("{UNUSED_CREATION_PREFIX}{}", DeviceId::random()?.as_str());
+        std::fs::rename(&dir, bundle.join(aside))?;
+        File::open(bundle)?.sync_all()?;
+        Ok(true)
     }
     /// Only resume the caller's exact known journal. No receipt or Store is
     /// interpreted here. Missing identity may be completed only before ANY
@@ -762,7 +799,7 @@ where
 /// Launch admission from a profile's two NVRAM fields (device binding + explicit Off).
 ///
 /// `disabled` is the user's recorded "Remember PRAM settings: Off" for a Mac that HAS a
-/// device. That Mac launches on the legacy PRAM path WITHOUT the typed handoff, and its
+/// device, or a restored session that was saved without one (snapshot_state.rs). That Mac launches on the legacy PRAM path WITHOUT the typed handoff, and its
 /// retained namespace is neither read, validated, moved nor deleted: Off must work even
 /// when the store is damaged, because Off is the remedy the refusal message offers.
 /// Turning it back On reuses the same device through `admit_launch`.

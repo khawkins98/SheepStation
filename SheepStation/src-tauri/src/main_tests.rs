@@ -4554,6 +4554,258 @@ fn interrupted_nvram_reset_error_points_to_mac_settings_pram() {
     assert!(message.ends_with("Details: archive move failed"));
 }
 
+/// Every eligible Mac has NVRAM, at the level of the real launch: the emulator stub records
+/// what it was started with. The child process owns the library and every storage lease.
+#[test]
+fn launches_follow_the_mac_and_the_session_they_open() {
+    let root = sheepstation_core::test_support::TempDir::new("ss-nvram-launch");
+    let root = root.path().canonicalize().unwrap();
+    let (library, tools) = (root.join("library"), root.join("tools"));
+    fs::create_dir_all(&library).unwrap();
+    fs::create_dir_all(&tools).unwrap();
+    fs::write(tools.join("MacOS.rom"), b"rom").unwrap();
+    let stub = tools.join("SheepShaver");
+    fs::write(
+        &stub,
+        "#!/bin/sh\nd=$(dirname \"$0\")\n{ echo \"wire=$NS_NVRAM_NATIVE_WIRE\"; for a in \"$@\"; do echo \"$a\"; done; } > \"$d/started.tmp\"\nmv \"$d/started.tmp\" \"$d/started\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--ignored",
+            "--exact",
+            "main_tests::launches_follow_the_mac_and_the_session_they_open_child",
+            "--nocapture",
+        ])
+        .env("NS_TEST_NVRAM_LAUNCH_ROOT", &library)
+        .env("NS_TEST_LAUNCH_HOOK_DIR", &tools)
+        .env("NS_SLOT_BINARY", &stub)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    // Without an app the start that changed something says so once, as one event line.
+    let text = String::from_utf8_lossy(&output.stdout).into_owned();
+    let told: Vec<serde_json::Value> = text
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|event| event["event"] == "nativeNvramAtStart")
+        .collect();
+    let about = |id: &str| {
+        told.iter()
+            .filter(|event| event["profile"]["id"] == id)
+            .map(|event| event["error"].as_str().map(str::to_string))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(about("existing.sheepvm"), [None], "{told:?}");
+    assert_eq!(about("suspended.sheepvm"), [None], "only once its session was gone");
+    #[cfg(target_os = "macos")]
+    {
+        let failed = about("failing.sheepvm");
+        assert_eq!(failed.len(), 2, "{failed:?}");
+        assert!(failed[0].as_ref().is_some_and(|why| why.contains("NVRAM device")), "{failed:?}");
+        assert_eq!(failed[1], None, "the next start tried again");
+    }
+    assert!(about("declined.sheepvm").is_empty() && about("other-rom.sheepvm").is_empty());
+}
+
+#[test]
+#[ignore = "spawned only by launches_follow_the_mac_and_the_session_they_open"]
+fn launches_follow_the_mac_and_the_session_they_open_child() {
+    use super::{build_restore_snapshot_env, spawn_vm_with_companion_and_ids, LaunchEnv};
+    use crate::{snapshot_state, snapshots, vm};
+    let library = std::path::PathBuf::from(
+        std::env::var_os("NS_TEST_NVRAM_LAUNCH_ROOT").expect("isolated library root required"),
+    );
+    let tools =
+        std::path::PathBuf::from(std::env::var_os("NS_TEST_LAUNCH_HOOK_DIR").expect("hook dir"));
+    vm::set_acceptance_vm_library(library.clone()).unwrap();
+
+    let rom = |family: &str| vm::MediaRom {
+        path: tools.join("MacOS.rom").to_string_lossy().into_owned(),
+        family: family.into(),
+        asset: if family == "v02.28" { "rom-newworld-922" } else { "rom-newworld" }.into(),
+        sha256: "test-sha256".into(),
+        md5: "test-md5".into(),
+        source_path: "/test/system.dsk".into(),
+        source_size: 4096,
+        source_mtime_ns: 1,
+        filesystem: "hfs".into(),
+        catalog_path: "ROM".into(),
+        partition_index: Some(6),
+        partition_offset_bytes: Some(512),
+        partition_size_bytes: Some(512),
+    };
+    let disk_has_rom = |family: &str| {
+        fs::write(tools.join("rom.json"), serde_json::to_vec(&rom(family)).unwrap()).unwrap();
+    };
+    disk_has_rom("v02.28");
+    let names = ["existing", "declined", "failing", "other-rom", "suspended"];
+    let profiles: Vec<_> = names
+        .iter()
+        .map(|name| {
+            let id = format!("{name}.sheepvm");
+            let dir = library.join(&id);
+            fs::create_dir_all(dir.join("logs")).unwrap();
+            let disk = dir.join("system.dsk");
+            write_minimal_native_hfsplus_image(&disk);
+            fs::write(dir.join("prefs"), "vncserver false\nnosound true\nramsize 268435456\n").unwrap();
+            profile_from_json(serde_json::json!({
+                "id": id,
+                "name": name,
+                "storage_topology": vm::NEWWORLD_STORAGE_NATIVE_SEPARATE_V1,
+                "newworld_boot_role": vm::NEWWORLD_BOOT_INSTALLED,
+                "os_target": "macos922",
+                "system_disk": disk,
+                "media_rom": rom("v02.28"),
+                "native_nvram_disabled": *name == "declined",
+            }))
+        })
+        .collect();
+    fs::write(library.join("vms.json"), serde_json::to_vec(&profiles).unwrap()).unwrap();
+
+    let inspector = Arc::new(Mutex::new(HashMap::new()));
+    let next_run_id = Arc::new(AtomicU64::new(1));
+    // Start, let the stub record its arguments and exit, and return them.
+    let launch = |id: &str, env: LaunchEnv| -> Vec<String> {
+        let started = tools.join("started");
+        let _ = fs::remove_file(&started);
+        let mut running = spawn_vm_with_companion_and_ids(
+            id, env, &inspector, &[], None, &next_run_id, None, false,
+        )
+        .unwrap_or_else(|error| panic!("{id} did not start: {error}"));
+        assert!(running.child.wait().unwrap().success(), "{id}");
+        if let Some(reader) = running.reader_thread.take() {
+            let _ = reader.join();
+        }
+        drop(running);
+        fs::read_to_string(&started).unwrap().lines().map(str::to_string).collect()
+    };
+    let cold = |id: &str| launch(id, LaunchEnv::Boot(None));
+    let has_device = |started: &[String]| {
+        let wired = started[0] == "wire=1";
+        assert_eq!(wired, started.iter().any(|arg| arg == "--nvram-id"), "{started:?}");
+        wired
+    };
+    // The engine's own rule (native_wire_save_banks): banks are saved exactly when it has them.
+    let save = |id: &str, name: &str, started: &[String]| {
+        let snapshot = snapshots::snapshots_root(&vm::vm_dir_for(id)).join(name);
+        fs::create_dir_all(&snapshot).unwrap();
+        fs::copy(
+            sheepstation_core::test_support::repo_root()
+                .join("SheepShaver/tools/fixtures/formats/snapshot-manifest-v1.json"),
+            snapshot.join(snapshots::MANIFEST_FILENAME),
+        )
+        .unwrap();
+        fs::write(
+            snapshot.join(snapshot_state::STATE_FILENAME),
+            snapshot_state::test_state_bytes(has_device(started)),
+        )
+        .unwrap();
+        snapshot
+    };
+    let restore = |id: &str, snapshot: &Path| {
+        launch(id, LaunchEnv::Restore(build_restore_snapshot_env(snapshot, None, None).unwrap()))
+    };
+    let store = |id: &str| {
+        let mut files: Vec<_> = fs::read_dir(vm::vm_dir_for(id).join("nvram-state"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .map(|path| (path.clone(), fs::read(path).unwrap()))
+            .collect();
+        files.sort();
+        files
+    };
+
+    // The user's no: no device, now or later.
+    for _ in 0..2 {
+        assert!(!has_device(&cold("declined.sheepvm")));
+    }
+    let declined = vm::get_profile("declined.sheepvm").unwrap();
+    assert!(declined.native_nvram_device.is_none() && declined.native_nvram_disabled);
+
+    // A session from before the device. `old` is what the previous release saved.
+    let old = save("existing.sheepvm", "snap-old", &["wire=".to_string()]);
+    let first = cold("existing.sheepvm");
+    assert!(has_device(&first), "the start that creates the device already uses it");
+    assert!(first.iter().any(|arg| arg == "--nvram-create-transaction"));
+    assert!(vm::get_profile("existing.sheepvm").unwrap().native_nvram_device.is_some());
+    let untouched = store("existing.sheepvm");
+
+    // It still opens, and so do a suspended state and a snapshot saved in THAT session.
+    let session = restore("existing.sheepvm", &old);
+    assert!(!has_device(&session), "the engine refuses this state with the device attached");
+    for name in ["snap-suspended-again", "snap-named-in-session"] {
+        let again = save("existing.sheepvm", name, &session);
+        let resumed = restore("existing.sheepvm", &again);
+        assert!(!has_device(&resumed), "{name}");
+        let third = save("existing.sheepvm", &format!("{name}-twice"), &resumed);
+        assert!(!has_device(&restore("existing.sheepvm", &third)), "{name} once more");
+    }
+    assert_eq!(store("existing.sheepvm"), untouched, "the saved PRAM was not touched");
+
+    // The next normal start has the device, and what it saves opens with the device.
+    let normal = cold("existing.sheepvm");
+    assert!(has_device(&normal));
+    let new = save("existing.sheepvm", "snap-new", &normal);
+    assert!(has_device(&restore("existing.sheepvm", &new)));
+
+    // A state nobody can read for certain: started as before, so the engine refuses it.
+    let whole = fs::read(old.join(snapshot_state::STATE_FILENAME)).unwrap();
+    let mut flipped = whole.clone();
+    flipped[40] ^= 1;
+    let mut unknown = whole.clone();
+    unknown[8] = 2;
+    for bad in [&whole[..whole.len() - 1], &flipped, &unknown, &[]] {
+        fs::write(old.join(snapshot_state::STATE_FILENAME), bad).unwrap();
+        assert!(has_device(&restore("existing.sheepvm", &old)));
+    }
+    fs::remove_file(old.join(snapshot_state::STATE_FILENAME)).unwrap();
+    assert!(has_device(&restore("existing.sheepvm", &old)));
+
+    // A suspended Mac: neither resuming nor a start that passes its session by changes it.
+    let suspended = save("suspended.sheepvm", "snap-sleep", &["wire=".to_string()]);
+    let snapshots_dir = snapshots::snapshots_root(&vm::vm_dir_for("suspended.sheepvm"));
+    snapshots::set_snapshot_label(&snapshots_dir, "snap-sleep", snapshots::SUSPENDED_SNAPSHOT_NAME)
+        .unwrap();
+    assert!(!has_device(&restore("suspended.sheepvm", &suspended)));
+    assert!(!has_device(&cold("suspended.sheepvm")));
+    assert!(vm::get_profile("suspended.sheepvm").unwrap().native_nvram_device.is_none());
+    snapshots::delete_snapshot(&snapshots_dir, "snap-sleep").unwrap();
+    assert!(has_device(&cold("suspended.sheepvm")));
+
+    // The device cannot be made: the Mac starts as before, and the next start tries again.
+    // Only an access list can refuse a new folder alone, without stopping the rest of the start.
+    #[cfg(target_os = "macos")]
+    {
+        let bundle = vm::vm_dir_for("failing.sheepvm");
+        let access = |change: &str| {
+            assert!(std::process::Command::new("/bin/chmod")
+                .args([change, "everyone deny add_subdirectory"])
+                .arg(&bundle)
+                .status()
+                .unwrap()
+                .success());
+        };
+        access("+a");
+        let started = cold("failing.sheepvm");
+        access("-a");
+        assert!(!has_device(&started));
+        assert!(vm::get_profile("failing.sheepvm").unwrap().native_nvram_device.is_none());
+        assert!(has_device(&cold("failing.sheepvm")));
+    }
+
+    // The disk now has another ROM: a device would refuse a start that worked before.
+    disk_has_rom("v02.27");
+    assert!(!has_device(&cold("other-rom.sheepvm")));
+    assert!(vm::get_profile("other-rom.sheepvm").unwrap().native_nvram_device.is_none());
+}
+
 /// #2681: the handoff lands after every ss-slot-boot.sh option, behind the slot's own
 /// `--`, so the scalars reach the emulator argv and `sheep` sees the FD it must forward.
 #[test]

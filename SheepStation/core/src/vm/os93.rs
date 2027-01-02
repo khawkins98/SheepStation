@@ -79,6 +79,9 @@ pub fn require_os93_machine(profile: &VmProfile) -> Result<(), String> {
                 .into(),
         );
     }
+    if native_nvram_due(profile) {
+        return Err("Start this Mac once and shut it down. SheepStation then gives it its own PRAM, which the 9.3 installer needs to restart from the hard disk.".into());
+    }
     if profile.native_nvram_device.is_none()
         || profile.native_nvram_disabled
         || profile
