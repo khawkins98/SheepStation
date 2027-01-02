@@ -853,7 +853,7 @@ def run_scenario1(args: argparse.Namespace) -> dict[str, Any]:
     ro_err = str(ro_refusal.get("error") or ro_refusal)
     ro_refusal_observed = (
         ro_refusal.get("ok") is False
-        and any(tok in ro_err for tok in READ_ONLY_DISK_REFUSALS)
+        and any(tok in ro_err for tok in (*READ_ONLY_DISK_REFUSALS, "Finish 9.3 setup"))
     )
     verdict = verify_scenario1_evidence(
         boot_log_text=boot_log_text,

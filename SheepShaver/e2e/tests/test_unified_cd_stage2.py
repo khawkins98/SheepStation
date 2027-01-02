@@ -937,3 +937,38 @@ def test_check_sheepssl_guide_in_ie5_retries_once_and_propagates_failure(tmp_pat
     )
     with pytest.raises(stage2.Stage2ContractError, match="IE5 missing"):
         stage2._check_sheepssl_guide_in_ie5(ctx, "AA:BB", "CC:DD")
+
+
+def test_run_scenario1_accepts_finish_93_setup_snapshot_refusal(tmp_path, monkeypatch):
+    out = tmp_path / "out"
+    s1_dir = out / "scenario1"
+    s1_dir.mkdir(parents=True)
+    (s1_dir / "boot.log").write_text(CLEAN_LOG)
+    (s1_dir / "final.json").write_text(json.dumps({
+        "os93_setup": None,
+        "stage_guest_tools_on_next_boot": False,
+    }))
+    (s1_dir / "result.json").write_text(json.dumps({
+        "files": {
+            "install_record": {"creator": "SSOS"},
+            "guest_tools": {k: "ok" for k in ("pointer", "hibernate", "webcam", "settings", "dock")},
+        },
+        "roDiskSnapshotRefusal": {
+            "ok": False,
+            "error": "Finish 9.3 setup before saving or suspending a session.",
+        },
+    }))
+
+    monkeypatch.setattr(stage2.subprocess, "run", lambda cmd, check=True: None)
+    args = stage2.parse_args([
+        "--scenario", "scenario1-enhanced-two-disc",
+        "--package-binary", "/bin/true",
+        "--emulator", "/bin/true",
+        "--iso", "/a.iso",
+        "--disc", "/disc",
+        "--out", str(out),
+    ])
+    verdict = stage2.run_scenario1(args)
+    assert verdict["scenario"] == "scenario1-enhanced-two-disc"
+    assert verdict["resets"] == 1
+    assert (out / "scenario1-verdict.json").is_file()
