@@ -307,7 +307,9 @@ const mountWizard = (
 describe("OS 9.3 Beta 1 Upgrade Wizard & Library UI", () => {
   beforeEach(() => {
     invokeMock.mockReset();
-    invokeMock.mockResolvedValue([]);
+    invokeMock.mockImplementation(async (cmd: string) =>
+      cmd === "get_writable_volumes" || cmd === "guest_tools_status" ? null : [],
+    );
     emitMock.mockClear();
     askConfirmMock.mockReset();
     askConfirmMock.mockResolvedValue(true);
@@ -326,6 +328,14 @@ describe("OS 9.3 Beta 1 Upgrade Wizard & Library UI", () => {
     store.snapshotsLoadedForVm.clear();
     store.vmMediaHealth.clear();
     store.vmMediaHealthInFlight.clear();
+    store.writableVolumesByVm.clear();
+    store.guestToolsStatusByVm.clear();
+    store.sdl3WritableVolumesPending.clear();
+    store.sdl3GuestToolsStatusPending.clear();
+    store.sdl3WindowTitleByVm.clear();
+    store.sdl3LastChromeJsonByVm.clear();
+    store.consoleFrontAppByVm.clear();
+    store.mcpControlByVm.clear();
     store.storageBusyStack.length = 0;
     store.storageBusySuspendedCount = 0;
     store.storageBusy = null;
@@ -365,6 +375,15 @@ describe("OS 9.3 Beta 1 Upgrade Wizard & Library UI", () => {
 
   afterEach(() => {
     clearUpgradeDiscStatusCache();
+    store.runningVmIds.clear();
+    store.writableVolumesByVm.clear();
+    store.guestToolsStatusByVm.clear();
+    store.sdl3WritableVolumesPending.clear();
+    store.sdl3GuestToolsStatusPending.clear();
+    store.sdl3WindowTitleByVm.clear();
+    store.sdl3LastChromeJsonByVm.clear();
+    store.consoleFrontAppByVm.clear();
+    store.mcpControlByVm.clear();
     store.storageBusyStack.length = 0;
     store.storageBusySuspendedCount = 0;
     store.storageBusy = null;
@@ -920,6 +939,7 @@ describe("OS 9.3 Beta 1 Upgrade Wizard & Library UI", () => {
       if (cmd === "get_upgrade_disc_status") return nextStatus;
       if (cmd === "list_vms") return [nextProfile];
       if (cmd === "library_load_error") return null;
+      if (cmd === "get_writable_volumes" || cmd === "guest_tools_status") return null;
       return [];
     });
 
@@ -1082,22 +1102,160 @@ describe("OS 9.3 Beta 1 Upgrade Wizard & Library UI", () => {
     expect(detail.indexOf('data-action="begin-os93-setup"')).toBeLessThan(detail.indexOf("<strong>Set up OS 9.3"));
     expect(detail).toContain("Change CD…");
     store.upgradeDiscStatusByVm.set(vm.id, makeStatus({ currentOsVersion: "9.3 Beta 1", alreadyUpgraded: true }));
-    expect(renderVmRow(vm)).toContain("SheepStation OS 9.3 Beta 1");
+    const upgradedRow = renderVmRow(vm);
+    expect(upgradedRow).toContain(">OS 9.3 Beta 1</span>");
+    expect(upgradedRow).toContain("SheepStation OS (9.2.2 base)");
+    expect(upgradedRow).not.toContain("Mac OS 9.2.2");
     vm.os_version = "SheepStation OS 9.3 Beta 1";
     store.upgradeDiscStatusByVm.set(vm.id, makeStatus({ currentOsVersion: "9.2.2" }));
     expect(renderVmRow(vm)).not.toContain("SheepStation OS 9.3 Beta 1");
+    expect(renderVmRow(vm)).toContain("Mac OS 9.2.2");
   });
 
-  it("resynchronizes a running title when recorded status changes without a new polling loop", async () => {
+  it("renders Library row subtitles cleanly across all 7 OS and upgrade states", () => {
+    // 1. Upgraded OS 9.3 Mac after upgradeDiscStatusByVm loads
+    const upgraded = makeMac({ id: "mac-93", name: "Studio 9.3" });
+    store.upgradeDiscStatusByVm.set(upgraded.id, makeStatus({ currentOsVersion: "9.3 Beta 1", alreadyUpgraded: true }));
+    const row1 = renderVmRow(upgraded);
+    expect(row1).toContain(">OS 9.3 Beta 1</span>");
+    expect(row1).toContain('data-os-icon="os93"');
+    expect(row1).toContain('<span class="vm-row__meta">SheepStation OS (9.2.2 base)</span>');
+    expect(row1).not.toContain("Mac OS 9.2.2");
+    expect(row1).not.toContain("SheepStation OS 9.3 Beta 1");
+
+    // 2. Upgraded Spare Mac
+    const spare = makeMac({ id: "spare-93", name: "Studio 9.3 (Spare)", disposable: true });
+    store.upgradeDiscStatusByVm.set(spare.id, makeStatus({ currentOsVersion: "9.3 Beta 1", alreadyUpgraded: true }));
+    const row2 = renderVmRow(spare);
+    expect(row2).toContain(">OS 9.3 Beta 1</span>");
+    expect(row2).toContain(">Spare</span>");
+    expect(row2).toContain('<span class="vm-row__meta">SheepStation OS (9.2.2 base) · Disposable copy</span>');
+    expect(row2).not.toContain("Mac OS 9.2.2");
+
+    // 3. Upgraded OS 9.3 Mac before upgradeDiscStatusByVm loads
+    const pendingStatus = makeMac({ id: "mac-pending", name: "Pending Status" });
+    const row3 = renderVmRow(pendingStatus);
+    expect(row3).not.toContain("vm-row__badge--os93");
+    expect(row3).toContain('<span class="vm-row__meta">Mac OS 9.2.2</span>');
+
+    // 4. After rename (profile reloaded while upgradeDiscStatusByVm remains populated)
+    const renamed = { ...upgraded, name: "Renamed Studio" };
+    const row4 = renderVmRow(renamed);
+    expect(row4).toContain("Renamed Studio");
+    expect(row4).toContain(">OS 9.3 Beta 1</span>");
+    expect(row4).toContain('<span class="vm-row__meta">SheepStation OS (9.2.2 base)</span>');
+
+    // 5. After restoring a 9.2.2 backup (even with stale vm.os_version)
+    const restored = makeMac({ id: "mac-restored", os_version: "SheepStation OS 9.3 Beta 1" });
+    store.upgradeDiscStatusByVm.set(restored.id, makeStatus({ currentOsVersion: "9.2.2", alreadyUpgraded: false }));
+    const row5 = renderVmRow(restored);
+    expect(row5).not.toContain("vm-row__badge--os93");
+    expect(row5).toContain('<span class="vm-row__meta">Mac OS 9.2.2</span>');
+    expect(row5).not.toContain("9.3");
+
+    // 6. Classic Faithful Macs (9.2.2, 9.0.4, 8.6)
+    const faithful922 = makeMac({ id: "cf-922", machine_capability: null, os_version: "Mac OS 9.2.2" });
+    const faithful904 = makeMac({ id: "cf-904", machine_target: "oldworld", machine_capability: null, os_version: "Mac OS 9.0.4" });
+    const faithful86 = makeMac({ id: "cf-86", machine_target: "oldworld", machine_capability: null, os_version: "Mac OS 8.6" });
+    for (const [candidate, expectedMeta] of [
+      [faithful922, "Mac OS 9.2.2"],
+      [faithful904, "Mac OS 9.0.4"],
+      [faithful86, "Mac OS 8.6"],
+    ] as const) {
+      const html = renderVmRow(candidate);
+      expect(html).not.toContain("vm-row__badge--os93");
+      expect(html).toContain(`<span class="vm-row__meta">${expectedMeta}</span>`);
+    }
+
+    // 7. Unset / non-"Mac OS " os_version and unreadable disk ("unknown")
+    const unsetPreboot = makeMac({ id: "new-mac", os_version: null });
+    expect(renderVmRow(unsetPreboot)).toContain('<span class="vm-row__meta">Mac OS 9.2.2</span>');
+    const upgradedBare = makeMac({ id: "mac-bare", os_version: "9.2.2" });
+    store.upgradeDiscStatusByVm.set(upgradedBare.id, makeStatus({ currentOsVersion: "9.3 Beta 1", alreadyUpgraded: true }));
+    expect(renderVmRow(upgradedBare)).toContain('<span class="vm-row__meta">SheepStation OS</span>');
+    const unknownDisk = makeMac({ id: "mac-unknown" });
+    store.upgradeDiscStatusByVm.set(unknownDisk.id, makeStatus({ currentOsVersion: "unknown", alreadyUpgraded: false }));
+    const unknownRow = renderVmRow(unknownDisk);
+    expect(unknownRow).not.toContain("vm-row__badge--os93");
+    expect(unknownRow).toContain('<span class="vm-row__meta">OS version unknown</span>');
+  });
+
+  it("resynchronizes a running title and Dock chrome when recorded status changes without a new polling loop", async () => {
     store.runningVmIds = new Set(["mac-922"]);
     store.sdl3WindowTitleByVm.clear();
+    store.sdl3LastChromeJsonByVm.clear();
     invokeMock.mockImplementation(async (cmd) => cmd === "get_upgrade_disc_status"
       ? makeStatus({ currentOsVersion: "9.3 Beta 1", alreadyUpgraded: true }) : null);
     await refreshUpgradeDiscStatus("mac-922");
-    await vi.waitFor(() => expect(invokeMock).toHaveBeenCalledWith("set_vm_window_title", expect.objectContaining({ id: "mac-922", title: expect.stringContaining("SheepStation OS 9.3 Beta 1") })));
+    await vi.waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith(
+        "set_vm_window_title",
+        expect.objectContaining({ id: "mac-922", title: expect.stringContaining("SheepStation OS 9.3 Beta 1") }),
+      );
+      expect(invokeMock).toHaveBeenCalledWith(
+        "sync_vm_sdl3_chrome",
+        expect.objectContaining({
+          id: "mac-922",
+          stateJson: expect.stringContaining('"os_version":"SheepStation OS 9.3 Beta 1"'),
+        }),
+      );
+    });
     const titleWrites = invokeMock.mock.calls.filter(([cmd]) => cmd === "set_vm_window_title").length;
+    const chromeWrites = invokeMock.mock.calls.filter(([cmd]) => cmd === "sync_vm_sdl3_chrome").length;
     await refreshUpgradeDiscStatus("mac-922");
     expect(invokeMock.mock.calls.filter(([cmd]) => cmd === "set_vm_window_title")).toHaveLength(titleWrites);
+    expect(invokeMock.mock.calls.filter(([cmd]) => cmd === "sync_vm_sdl3_chrome")).toHaveLength(chromeWrites);
+  });
+
+  it("re-syncs the SDL3 window title with frontApp and MCP tag immediately on live rename", async () => {
+    const vm = store.vms.find((candidate) => candidate.id === "mac-922")!;
+    store.runningVmIds = new Set([vm.id]);
+    store.sdl3WindowTitleByVm.clear();
+    store.sdl3LastChromeJsonByVm.clear();
+    store.consoleFrontAppByVm.set(vm.id, "SimpleText");
+    store.mcpControlByVm.set(vm.id, {
+      vmId: vm.id,
+      active: true,
+      clientId: "agent-1",
+      clientName: "Agent",
+      pausedByUser: false,
+      manuallyPaused: false,
+      pausedReason: null,
+    });
+    store.upgradeDiscStatusByVm.set(vm.id, makeStatus({ currentOsVersion: "9.3 Beta 1", alreadyUpgraded: true }));
+
+    const renamedVm = { ...vm, name: "Renamed 9.3 Mac" };
+    openModalMock.mockResolvedValueOnce("Renamed 9.3 Mac");
+    store.hooks.loadVms = vi.fn(async () => [renamedVm]);
+    invokeMock.mockImplementation(async (cmd) => {
+      if (cmd === "list_vms") return [renamedVm];
+      if (cmd === "library_load_error") return null;
+      return null;
+    });
+
+    const target = { dataset: {} } as unknown as HTMLElement;
+    await handleLibraryAction("rename", target, vm.id, vi.fn());
+
+    await vi.waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith("update_vm_setting", {
+        id: vm.id,
+        key: "name",
+        value: "Renamed 9.3 Mac",
+      });
+      expect(invokeMock).toHaveBeenCalledWith("set_vm_window_title", {
+        id: vm.id,
+        title: "SheepStation OS 9.3 Beta 1 — Renamed 9.3 Mac — SimpleText [Remote Control: Agent]",
+      });
+      expect(invokeMock).toHaveBeenCalledWith(
+        "sync_vm_sdl3_chrome",
+        expect.objectContaining({
+          id: vm.id,
+          stateJson: expect.stringContaining('"mac_name":"Renamed 9.3 Mac"'),
+        }),
+      );
+    });
+    store.consoleFrontAppByVm.delete(vm.id);
+    store.mcpControlByVm.delete(vm.id);
   });
 
 });

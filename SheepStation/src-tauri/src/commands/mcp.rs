@@ -349,6 +349,25 @@ impl McpBackend for AppMcpBackend {
     }
 }
 
+pub(crate) fn mcp_window_title_for_profile(
+    profile: &vm::VmProfile,
+    vm_dir: &Path,
+    status: Option<&McpControlStatus>,
+) -> String {
+    let base_title = crate::supervisor::vm_window_title_for_profile(profile, vm_dir, None);
+    match status {
+        // The user's pause can outlast the client that was attached.
+        Some(st) if st.paused_by_user && st.client_name.is_empty() => {
+            format!("{} [Remote Control Paused]", base_title)
+        }
+        Some(st) if st.paused_by_user => {
+            format!("{} [Remote Control Paused: {}]", base_title, st.client_name)
+        }
+        Some(st) => format!("{} [Remote Control: {}]", base_title, st.client_name),
+        None => base_title,
+    }
+}
+
 pub(crate) fn sync_mcp_chrome_for_vm(app: &tauri::AppHandle, state: &AppState, vm_id: &str) {
     let status = state.mcp.control.status_for_vm(vm_id);
     let _ = app.emit(
@@ -363,22 +382,7 @@ pub(crate) fn sync_mcp_chrome_for_vm(app: &tauri::AppHandle, state: &AppState, v
     let Ok(profile) = vm::get_profile(vm_id) else {
         return;
     };
-    let base_title = if let Some(os) = profile.os_version.as_deref() {
-        format!("{} — {}", os, profile.name)
-    } else {
-        profile.name.clone()
-    };
-    let title = match status {
-        // The user's pause can outlast the client that was attached.
-        Some(ref st) if st.paused_by_user && st.client_name.is_empty() => {
-            format!("{} [Remote Control Paused]", base_title)
-        }
-        Some(ref st) if st.paused_by_user => {
-            format!("{} [Remote Control Paused: {}]", base_title, st.client_name)
-        }
-        Some(ref st) => format!("{} [Remote Control: {}]", base_title, st.client_name),
-        None => base_title,
-    };
+    let title = mcp_window_title_for_profile(&profile, &vm::vm_dir_for(vm_id), status.as_ref());
     retry_unless_hung(|| {
         with_borrowed_rpc(state, vm_id, |client| client.set_window_title(&title)).is_ok()
     });

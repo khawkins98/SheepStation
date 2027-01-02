@@ -1,8 +1,67 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+const { invokeMock } = vi.hoisted(() => ({
+  invokeMock: vi.fn(),
+}));
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: invokeMock,
+}));
+
+vi.mock("@tauri-apps/api/event", () => ({
+  emit: vi.fn(async () => {}),
+}));
+
+vi.mock("@tauri-apps/api/window", () => ({
+  getCurrentWindow: () => ({
+    close: vi.fn(async () => {}),
+    show: vi.fn(async () => {}),
+    unminimize: vi.fn(async () => {}),
+    setFocus: vi.fn(async () => {}),
+  }),
+  availableMonitors: vi.fn(async () => []),
+  primaryMonitor: vi.fn(async () => null),
+}));
+
+vi.mock("@tauri-apps/api/webviewWindow", () => ({
+  WebviewWindow: class {
+    static getByLabel = vi.fn(async () => null);
+  },
+}));
+
+vi.mock("../shared/ask.ts", () => ({
+  askConfirm: vi.fn(async () => true),
+  askText: vi.fn(async () => null),
+  renderConfirmActions: () => "",
+}));
+
+vi.mock("../shared/toast.ts", () => ({
+  showToast: vi.fn(),
+}));
+
+vi.mock("../settings/prefs-cache.ts", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("../settings/prefs-cache.ts")>();
+  return {
+    ...actual,
+    getPref: vi.fn(() => ""),
+    getPrefs: vi.fn(() => []),
+    prefsLoadedFor: vi.fn(() => null),
+  };
+});
+
 import mainTs from "../main.ts?raw";
 import libraryActionsTs from "../library/library-actions.ts?raw";
 import mediaModalsTs from "../library/media-modals.ts?raw";
 import consoleControllerTs from "../sdl3-console/console-controller.ts?raw";
+import {
+  needsUpgradeDiscStatusBeforeSync,
+  pollSdl3FrontApp,
+  syncSdl3ChromeForVm,
+  syncSdl3WindowTitleForVm,
+} from "../sdl3-console/console-controller.ts";
+import { clearUpgradeDiscStatusCache } from "../library/upgrade-wizard.ts";
+import { store } from "../state/app-store.ts";
+import type { UpgradeDiscStatus, VmProfile } from "./ipc-types.ts";
 import nativeChrome from "../../../SheepShaver/src/MacOSX/utils_macosx.mm?raw";
 import {
   buildRestoredConsoleWindowState,
@@ -241,4 +300,179 @@ describe("sdl3 console helpers", () => {
     expect(formatSdl3WindowTitle(vm, "Finder", true, null, { currentOsVersion: "unknown", alreadyUpgraded: false })).toContain("OS version unknown");
   });
 
+});
+
+describe("console-controller upgrade status convergence", () => {
+  function makeInstalledMac(over: Partial<VmProfile> = {}): VmProfile {
+    return {
+      id: "mac-93",
+      name: "Studio 9.3",
+      rom_path: "",
+      ram_mb: 256,
+      disk_paths: ["/tmp/mac-93/system.dsk"],
+      cd_path: "",
+      screen: "win/1024/768",
+      machine_target: "newworld",
+      ati_graphics: true,
+      newworld_boot_role: "installed",
+      os_target: "macos922",
+      os_version: "Mac OS 9.2.2",
+      ...over,
+    };
+  }
+
+  function makeUpgradeStatus(over: Partial<UpgradeDiscStatus> = {}): UpgradeDiscStatus {
+    return {
+      bundledAvailable: true,
+      unavailableReason: null,
+      discId: "org.sheepstation.upgrade-disc",
+      discVersion: "9.3.0-beta.1",
+      targetOsVersion: "9.3 Beta 1",
+      catalogSha256: "a".repeat(64),
+      currentOsVersion: "9.3 Beta 1",
+      alreadyUpgraded: true,
+      eligible: false,
+      ineligibleReason: null,
+      readMeText: null,
+      packages: [],
+      guestToolsDiscVersion: 17,
+      guestToolsAvailable: true,
+      guestToolsStagedOnNextBoot: false,
+      ...over,
+    };
+  }
+
+  let frontAppEl: { textContent: string | null };
+
+  beforeEach(() => {
+    invokeMock.mockReset();
+    clearUpgradeDiscStatusCache();
+    store.isSettingsWindow = false;
+    store.isAssistantWindow = false;
+    store.currentView = "library";
+    store.selectedVmId = "mac-93";
+    store.runningVmIds = new Set(["mac-93"]);
+    store.vms = [makeInstalledMac()];
+    store.sdl3WindowTitleByVm.clear();
+    store.sdl3LastChromeJsonByVm.clear();
+    store.consoleFrontAppByVm.clear();
+    store.sdl3FrontAppInFlight.clear();
+    store.sdl3WritableVolumesPending.clear();
+    store.sdl3GuestToolsStatusPending.clear();
+    store.writableVolumesByVm.clear();
+    store.guestToolsStatusByVm.clear();
+    store.mcpControlByVm.clear();
+    store.hooks.render = vi.fn();
+
+    frontAppEl = { textContent: "—" };
+    vi.stubGlobal("document", {
+      querySelector: vi.fn((selector: string) =>
+        selector === ".sdl3-running-panel [data-sdl3-front-app]" ? frontAppEl : null,
+      ),
+    });
+  });
+
+  afterEach(() => {
+    clearUpgradeDiscStatusCache();
+    store.runningVmIds.clear();
+    store.vms = [];
+    store.sdl3WindowTitleByVm.clear();
+    store.sdl3LastChromeJsonByVm.clear();
+    store.consoleFrontAppByVm.clear();
+    store.sdl3FrontAppInFlight.clear();
+    vi.unstubAllGlobals();
+  });
+
+  it("identifies installed NewWorld Macs outside setup that need upgrade status before sync", () => {
+    const installed = makeInstalledMac();
+    expect(needsUpgradeDiscStatusBeforeSync(installed)).toBe(true);
+    expect(needsUpgradeDiscStatusBeforeSync({ ...installed, machine_target: "oldworld" })).toBe(false);
+    expect(needsUpgradeDiscStatusBeforeSync({ ...installed, newworld_boot_role: "installer" })).toBe(false);
+    expect(needsUpgradeDiscStatusBeforeSync({ ...installed, os93_setup: "pending" })).toBe(false);
+
+    store.upgradeDiscStatusByVm.set(installed.id, makeUpgradeStatus());
+    expect(needsUpgradeDiscStatusBeforeSync(installed)).toBe(false);
+  });
+
+  it("skips title and chrome writes while status is pending, deduplicates fetch, and converges once resolved", async () => {
+    const vm = store.vms[0];
+    let resolveStatus!: (status: UpgradeDiscStatus) => void;
+    const statusPromise = new Promise<UpgradeDiscStatus>((resolve) => {
+      resolveStatus = resolve;
+    });
+
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "get_upgrade_disc_status") return statusPromise;
+      if (cmd === "rpc_ui_snapshot") return JSON.stringify({ frontApp: "SimpleText" });
+      return null;
+    });
+
+    await Promise.all([
+      syncSdl3WindowTitleForVm(vm.id),
+      syncSdl3ChromeForVm(vm.id),
+      pollSdl3FrontApp(vm),
+    ]);
+
+    // Front-app state and DOM still updated, while title/chrome writes waited for upgrade status.
+    expect(store.consoleFrontAppByVm.get(vm.id)).toBe("SimpleText");
+    expect(frontAppEl.textContent).toBe("SimpleText");
+    expect(invokeMock.mock.calls.filter(([cmd]) => cmd === "get_upgrade_disc_status")).toHaveLength(1);
+    expect(invokeMock).not.toHaveBeenCalledWith("set_vm_window_title", expect.anything());
+    expect(invokeMock).not.toHaveBeenCalledWith("sync_vm_sdl3_chrome", expect.anything());
+
+    // Resolving upgrade status converges both window title and Dock OS.
+    resolveStatus(makeUpgradeStatus());
+    await vi.waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith("set_vm_window_title", {
+        id: vm.id,
+        title: "SheepStation OS 9.3 Beta 1 — Studio 9.3 — SimpleText",
+      });
+      expect(invokeMock).toHaveBeenCalledWith(
+        "sync_vm_sdl3_chrome",
+        expect.objectContaining({
+          id: vm.id,
+          stateJson: expect.stringContaining('"os_version":"SheepStation OS 9.3 Beta 1"'),
+        }),
+      );
+    });
+  });
+
+  it("retries upgrade status fetch after transient IPC failure without permanently blocking convergence", async () => {
+    const vm = store.vms[0];
+    let attempt = 0;
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "get_upgrade_disc_status") {
+        attempt += 1;
+        if (attempt === 1) throw new Error("IPC busy");
+        return makeUpgradeStatus({ currentOsVersion: "9.3", alreadyUpgraded: true });
+      }
+      return null;
+    });
+
+    await syncSdl3WindowTitleForVm(vm.id);
+    // Wait for the failed refreshUpgradeDiscStatus promise to settle and clear pending set.
+    await vi.waitFor(() => {
+      expect(attempt).toBe(1);
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(invokeMock).not.toHaveBeenCalledWith("set_vm_window_title", expect.anything());
+
+    // Subsequent sync retries and converges title + chrome.
+    await syncSdl3WindowTitleForVm(vm.id);
+    await vi.waitFor(() => {
+      expect(attempt).toBe(2);
+      expect(invokeMock).toHaveBeenCalledWith("set_vm_window_title", {
+        id: vm.id,
+        title: "SheepStation OS 9.3 — Studio 9.3",
+      });
+      expect(invokeMock).toHaveBeenCalledWith(
+        "sync_vm_sdl3_chrome",
+        expect.objectContaining({
+          id: vm.id,
+          stateJson: expect.stringContaining('"os_version":"SheepStation OS 9.3"'),
+        }),
+      );
+    });
+  });
 });

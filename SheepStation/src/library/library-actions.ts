@@ -19,6 +19,7 @@ import {
   setMacSleep,
   showConsolePowerDecision,
   syncSdl3ChromeForVm,
+  syncSdl3WindowTitleForVm,
 } from "../sdl3-console/console-controller.ts";
 import { normalizeCpuSpeedPct } from "../settings/cpu-speed.ts";
 import { loadVmPrefs, getPref, prefsLoadedFor } from "../settings/prefs-cache.ts";
@@ -1365,7 +1366,10 @@ export async function handleLibraryAction(
         try {
           await invoke("update_vm_setting", { id, key: "name", value: outcome.name });
           store.vms = await loadVms();
-          if (store.runningVmIds.has(id)) void syncSdl3ChromeForVm(id, true);
+          if (store.runningVmIds.has(id)) {
+            void syncSdl3WindowTitleForVm(id);
+            void syncSdl3ChromeForVm(id, true);
+          }
           showToast("Renamed", "success", 2500);
           store.requestRender();
         } catch (err) {

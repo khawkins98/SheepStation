@@ -575,23 +575,46 @@ pub(crate) fn scrub_console_transport_env(command: &mut Command) {
     }
 }
 
+/// Effective OS label for UI surfaces (SDL3 window title and Dock icon): prefers
+/// an installed SheepStation OS upgrade (e.g. `SheepStation OS 9.3 Beta 1`) over
+/// `profile.os_version` (which stays `Mac OS 9.2.2` from Gestalt so admission and
+/// upgrade baseline checks remain intact).
+pub(crate) fn installed_os_label_for_profile(profile: &VmProfile, vm_dir: &Path) -> Option<String> {
+    if let Some(ver) = crate::commands::os93::installed_version_in(profile, vm_dir) {
+        return Some(format!("SheepStation OS {ver}"));
+    }
+    profile
+        .os_version
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+pub(crate) fn format_vm_window_title(os_label: Option<&str>, name: &str) -> String {
+    if let Some(os) = os_label.map(str::trim).filter(|s| !s.is_empty()) {
+        format!("{os} — {name}")
+    } else {
+        name.to_string()
+    }
+}
+
+pub(crate) fn vm_window_title_for_profile(
+    profile: &VmProfile,
+    vm_dir: &Path,
+    name_override: Option<&str>,
+) -> String {
+    let os_label = installed_os_label_for_profile(profile, vm_dir);
+    format_vm_window_title(os_label.as_deref(), name_override.unwrap_or(&profile.name))
+}
+
 /// Effective OS label for the guest process's macOS Dock icon: prefers an installed
 /// SheepStation OS upgrade (e.g. `SheepStation OS 9.3 Beta 1`) over `profile.os_version`
 /// (which still reads `Mac OS 9.2.2` from Gestalt under OS 9.3), falling back to the
 /// machine target before first boot.
 pub(crate) fn dock_os_version_for_profile(profile: &VmProfile, vm_dir: &Path) -> String {
-    if let Ok(ver) = sheeppkg_v2::detect_installed_os_version(profile, vm_dir) {
-        if ver > sheeppkg_v2::SheepStationOsVersion::V9_2_2 {
-            return format!("SheepStation OS {ver}");
-        }
-    }
-    if let Some(os) = profile
-        .os_version
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        return os.to_string();
+    if let Some(label) = installed_os_label_for_profile(profile, vm_dir) {
+        return label;
     }
     if profile.machine_target == "oldworld" {
         "Mac OS 8".to_string()
@@ -3388,7 +3411,6 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
         )?;
     }
     check_disk_not_in_use_by_ids(id, &profile, other_running_ids)?;
-    let installed_os = crate::commands::os93::installed_version(&profile);
     let os93_companion = crate::commands::os93::launch(
         &profile,
         rom_selection.as_ref().map(|(binding, _)| binding.family.as_str()),
@@ -3419,13 +3441,7 @@ pub(crate) fn spawn_vm_with_companion_and_ids(
     vm::sync_profile_display_title(&profile)?;
     let vm_dir = vm::vm_dir_for(id);
     let console_transport = vm::effective_console_transport(&profile);
-    let initial_window_title = if let Some(version) = installed_os {
-        format!("SheepStation OS {version} - {}", profile.name)
-    } else if let Some(os) = profile.os_version.as_deref() {
-        format!("{} — {}", os, profile.name)
-    } else {
-        profile.name.clone()
-    };
+    let initial_window_title = vm_window_title_for_profile(&profile, &vm_dir, None);
 
     let mut guest_services = None;
     let managed_by_sheep = profile.machine_target == "newworld";

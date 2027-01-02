@@ -132,7 +132,10 @@ export async function refreshUpgradeDiscStatus(
     const prev = store.upgradeDiscStatusByVm.get(macId);
     store.upgradeDiscStatusByVm.set(macId, raw);
     if (JSON.stringify(prev) !== JSON.stringify(raw) && store.runningVmIds.has(macId)) {
-      void import("../sdl3-console/console-controller.ts").then(({ syncSdl3WindowTitleForVm }) => syncSdl3WindowTitleForVm(macId));
+      void import("../sdl3-console/console-controller.ts").then(({ syncSdl3WindowTitleForVm, syncSdl3ChromeForVm }) => {
+        void syncSdl3WindowTitleForVm(macId);
+        void syncSdl3ChromeForVm(macId);
+      });
     }
     if (
       rerender
