@@ -2869,14 +2869,11 @@ mod tests {
         rt.set_backend(Arc::clone(&backend) as Arc<dyn McpBackend>);
         rt.sync_listener(true).unwrap();
         let (rec, token) = rt.clients.pair_client("Claude").unwrap();
-        rt.clients
-            .record_decision(
-                &rec.client_id,
-                "mac-1",
-                McpCapability::ObserveUi,
-                ConsentDecision::AllowSession,
-            )
-            .unwrap();
+        for cap in [McpCapability::ObserveUi, McpCapability::Lifecycle] {
+            rt.clients
+                .record_decision(&rec.client_id, "mac-1", cap, ConsentDecision::AllowSession)
+                .unwrap();
+        }
         let status = json!({
             "jsonrpc": "2.0",
             "id": 1,
@@ -2909,6 +2906,23 @@ mod tests {
         }
         let mut again = connect_and_authenticate(&dir, &token).unwrap();
         assert!(rpc_exchange(&mut again, &status)["error"].is_null());
+
+        // To reconnect helps only when the Mac runs again, also for the client that shut it down.
+        let off = rpc_exchange(
+            &mut again,
+            &json!({
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": { "name": "shutdown_vm", "arguments": { "vm_id": "mac-1" } }
+            }),
+        );
+        assert!(off["error"].is_null(), "{off}");
+        set_vm(|vm| vm.summary.running = false);
+        assert_eq!(rpc_exchange(&mut again, &status)["error"]["message"], "Mac is not running");
+        set_vm(|vm| vm.summary.running = true);
+        let stale = rpc_exchange(&mut again, &status);
+        assert!(stale["error"]["message"].as_str().unwrap().contains("reconnect this MCP client"));
 
         rt.shutdown();
         let _ = std::fs::remove_dir_all(&dir);

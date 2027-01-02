@@ -1315,7 +1315,8 @@ pub fn dispatch_tool_call(
                     format!("Automation (MCP) is disabled for Mac '{}'", summary.name),
                 ));
             }
-            if session.is_invalidated(vm_id) {
+            // A Mac that is off gets its own answer below; to reconnect would not help there.
+            if summary.running && session.is_invalidated(vm_id) {
                 return Err(ended_run("Session was invalidated by an earlier restart or shutdown"));
             }
             // All ask the guest which application is in front.
