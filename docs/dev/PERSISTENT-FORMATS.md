@@ -52,7 +52,7 @@ This document is the single inventory of every persistent on-disk and wire forma
 
 - `native_nvram_device` (32 lowercase hex, omitted when absent): the device whose store is `<bundle>/nvram-state/`.
 - `native_nvram_disabled` (boolean, omitted when `false`): the user's **Remember PRAM settings: Off**. With a device, the device and its store are kept and not used. Without one, the user said no before the Mac had a device. Releases before 9.4 wrote it only together with a device; they read a `true` without one as "no device", which is what it means.
-- Neither field: nobody has chosen. The next cold start gives an eligible Mac its device ([rules](../newworld-boot/NVRAM-NATIVE-WIRE.md#siliconsheep-remember-pram-settings)).
+- Neither field: nobody has chosen. The next cold start, or beginning OS 9.3 setup, gives an eligible Mac its device ([rules](../newworld-boot/NVRAM-NATIVE-WIRE.md#siliconsheep-remember-pram-settings)).
 - `<bundle>/.nvram-unused.<32 hex>/`: the app's own three creation files from a switch-on that failed or was interrupted before any engine used them, renamed aside. Nothing reads it; it can be deleted.
 
 ## Snapshot bundle (`#50`) and cross-build restore rules (`#74`)

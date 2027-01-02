@@ -173,13 +173,20 @@ date/time always comes from the host on start.
 
 - **New Macs:** **Remember PRAM settings (recommended)** on **Mac Name** is ticked. If you untick
   it, SheepStation remembers that you chose **Off**.
-- **Macs from before this was the default**, and imported ones: if you never chose **Off**,
-  SheepStation turns it on the next time the Mac starts, and tells you once. Nothing on the disk
-  changes. Mac OS starts from its factory PRAM settings, so you may need to set the time zone and
-  similar settings again once. Until that start, **Mac Settings → PRAM** shows **On** and says "from
-  the next start". A suspended Mac first resumes as it was; it gets its own PRAM the next time it
-  starts after a shutdown. If SheepStation cannot turn it on, the Mac starts as before, a message
-  says why, and the next start tries again.
+- **Macs from before this was the default:** if you never chose **Off**, SheepStation turns it on
+  the next time the Mac starts, and says so once in the Library window. Nothing on the disk changes.
+  Mac OS starts from its factory PRAM settings, so you may need to set the time zone and similar
+  settings again once. Until that start, **Mac Settings → PRAM** shows **On** and says "from the next
+  start". If SheepStation cannot turn it on, for example because less than 16 MB of disk space is
+  free, the Mac starts as before, a message says why, and the next start tries again.
+- **A suspended Mac** first resumes as it was. It gets its own PRAM at the first start after a
+  shutdown.
+- **A Mac that runs in New Classic** gets it at its first start in Coherent Memory. New Classic does
+  not use it.
+- **Setting up OS 9.3** turns it on first if you never chose **Off**, because the 9.3 installer
+  needs it. If that fails, the Mac stays as it was and a message says why.
+- **Spare Macs** get it when they are made, if the original Mac has it or would get it. An older
+  Spare Mac without it stays **Off** until you turn it on.
 - **Macs that cannot have it:** **Unavailable for this Mac** (greyed out, with the reason) if the
   Mac does not run 9.2.2, lacks its own system disk, or uses a custom ROM rather than its
   installer/disk ROM.
@@ -193,7 +200,7 @@ date/time always comes from the host on start.
 - **Off** stays off until you turn it on again. While it is off:
   - Mac OS forgets its PRAM settings at every restart and starts with standard ones (for example a
     black highlight colour and no time zone).
-  - The menu bar clock shows 12:00 AM while the Mac sleeps. It is right again after waking.
+  - The menu bar clock can show 12:00 AM while the Mac sleeps. It is right again after waking.
   - SheepStation OS 9.3 cannot be installed, because its installer has to restart from the hard disk.
   - Saved PRAM settings are kept, not deleted. A suspended state or snapshot that was saved while it
     was on cannot be opened until you turn it on again.
@@ -222,7 +229,7 @@ next normal start uses it again.
 
 ### If a Mac won't start because of its PRAM
 
-If **this Mac's saved PRAM settings can't be used** (missing, damaged, or from another Mac),
+If **this Mac's PRAM can't be used** (not created completely, missing, damaged, or from another Mac),
 SheepStation stops rather than silently resetting. Shut down, open **Mac Settings → PRAM**, and
 either turn **Remember PRAM settings** off (preserves file) or choose **Reset PRAM...** (archives
 and starts fresh). Minor corruption self-heals silently via Mac OS's dual-copy PRAM.

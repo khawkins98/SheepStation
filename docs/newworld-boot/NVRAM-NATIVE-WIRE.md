@@ -39,6 +39,12 @@ or without a device). Neither field set means that nobody chose: the next cold s
   supervisor under the start's own lease, after that start has found the v02.28 ROM): the same
   bind as Settings On. A failure leaves the profile unchanged and the Mac starts on the legacy path.
   Disposable Macs and New Classic Macs are left alone.
+- **OS 9.3 setup on such a Mac** (`begin_os93_setup`): the same bind, in the one manifest save that
+  records the setup. A failure leaves both out. The setup's own launch still requires the device.
+- **Free space:** every bind refuses below 16 MB free on the volume of the bundle. With about
+  300 KB the intent still fits but the engine's next store write does not: it stops, leaves a
+  `.pending-*` file, and its census then refuses every later start (review of #442, one guest run).
+  The check does not reserve the space, so a volume that fills up during the run can still do that.
 - **Launch (On):** `admit_launch` requires the bound device's canonical journal. It
   appends `NS_NVRAM_NATIVE_WIRE=1` (quiet), the `--nvram-*` scalars and an inherited lock
   FD. `--nvram-create-transaction` is sent only until the engine's receipt exists.

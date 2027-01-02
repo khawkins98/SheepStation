@@ -564,8 +564,8 @@ sound and time zone. **Mac Settings → PRAM** controls it:
 - **Remember PRAM settings** (on by default for eligible Mac OS 9.2.2 Macs with their own system
   disk and the `v02.28` ROM): keeps PRAM across Restart and quit, like a real Mac. An older Mac that
   never had it gets it at its next start, unless you chose **Off**, and SheepStation tells you once.
-- **Off**: Mac OS forgets these settings at every restart, the clock shows 12:00 AM while the Mac
-  sleeps (it is right again after waking), and SheepStation OS 9.3 cannot be installed. Your saved
+- **Off**: Mac OS forgets these settings at every restart, the clock can show 12:00 AM while the
+  Mac sleeps (it is right again after waking), and SheepStation OS 9.3 cannot be installed. Your saved
   PRAM is kept and returns if you turn **Remember PRAM settings** back on.
 - **Reset PRAM…** (while shut down): archives the saved PRAM and starts fresh from Mac OS factory
   defaults at the next start with **Remember PRAM settings** on. It doesn't change your disks or
