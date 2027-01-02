@@ -1749,9 +1749,9 @@ class SheepStationDiscTests(unittest.TestCase):
         bin_path.write_bytes(mb)
         return bin_path, df, rf
 
-    def _installer_resources(self):
+    def _installer_resources(self, proto: bytes = b"SHEEPSTATION-OS-RECEIPT/1"):
         gt = pr._guest_tools_builder()
-        return gt._build_resource_fork_multi([(b"SS93", 128, 0, b"SS93-v1")])
+        return gt._build_resource_fork_multi([(b"SS93", 128, 0, proto)])
 
     def _make_synthetic_installer(self) -> Path:
         import startup_screen_pict
@@ -2000,6 +2000,15 @@ class SheepStationDiscTests(unittest.TestCase):
         self.assertTrue(any("forbidden System Folder path" in p for p in pr.sheepstation_disc_problems(app)))
         cat_path.write_bytes(orig_cat)
         pin_path.write_bytes(orig_pin)
+
+    @unittest.skipUnless(HAVE_HFSUTILS, "hfsutils not installed")
+    def test_rejects_legacy_ss93_v1_installer_protocol(self):
+        gt = pr._guest_tools_builder()
+        legacy_rf = self._installer_resources(b"SS93-v1")
+        with patch.object(gt, "_resolve_guest_installer", return_value=(b"Joy!peffpwpc" + bytes(200), legacy_rf)):
+            bundle, _ = self.build_bundle()
+        problems = pr.sheepstation_disc_bundle_problems(bundle)
+        self.assertEqual(problems, ["SheepStation Disc guest installer lacks SS93 #128 protocol resource"])
 
     def test_seamless_desktop_wallpaper_assets_and_deterministic_jpeg(self):
         from PIL import Image

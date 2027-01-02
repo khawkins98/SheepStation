@@ -537,7 +537,7 @@ export async function showGuestToolsPrompt(vm: VmProfile): Promise<void> {
       body: `
         <div id="guest-tools-prompt-desc">
           <p>The SheepStation Disc installs the SheepStation certificate for <code>https://</code> browsing, syncs this Mac's time zone, and includes Mac OS apps and setup tools.</p>
-          <p>It includes Desktop Setup, System Preset, Sheep Updates, and Get Classic Software on one disc you can run inside Mac OS.</p>
+          <p>It includes Desktop Setup, System Preset, OS Upgrades, SheepBatchImage, and Get Classic Software on one disc you can run inside Mac OS.</p>
         </div>
         <label class="guest-tools-prompt-remember"><input type="checkbox" id="guest-tools-dont-ask"> Don't ask again for this Mac</label>
         <div class="modal-panel__actions">
@@ -605,7 +605,7 @@ export async function insertGuestTools(id: string, expectedRunId?: number): Prom
       store.vms = await store.hooks.loadVms();
       await emit("vm-updated", { id });
       showToast(expectedRunId && (status?.discVersion ?? 0) >= 9
-        ? "SheepStation Disc inserted. If the wizard doesn’t open, double-click Setup Guest Tools on the disc."
+        ? "SheepStation Disc inserted. If the wizard doesn’t open, double-click SheepStation Setup on the disc."
         : guestToolsInsertedMessage(status), "success", 10000);
     } catch (err) {
       showToast(`Could not insert SheepStation Disc. ${errorMessage(err)}`, "error", 10000);

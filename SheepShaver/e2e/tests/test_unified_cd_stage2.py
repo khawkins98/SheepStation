@@ -99,7 +99,8 @@ def test_scenario3_occupied_atapi_disk_fallback_fingerprints_and_suspend_refusal
         insert_event={"route": "transient-disk", "disc": "/tmp/sheepstation-disc.img"},
         pre_attach_listing=[{"path": "/tmp/work.dsk", "installed": True, "mount_state": "mounted"}],
         live_fingerprints={
-            "timezone": "America/New_York",
+            "timezone": "Australia/Sydney",
+            "tz_dialog_text": "Host: AEDT (GMT+11:00, DST on)",
             "NS_GS_FLAG_SHEEPSSL_EFFECTIVE": "1",
             "sheepssl_guide_url": "http://10.0.2.2:4430/",
         },
@@ -108,6 +109,22 @@ def test_scenario3_occupied_atapi_disk_fallback_fingerprints_and_suspend_refusal
         post_detach_resume_boot_log=CLEAN_LOG,
     )
     assert res["resume_boot"]["shutdown"] == "clean"
+
+    with pytest.raises(stage2.Stage2ContractError, match="DST-on"):
+        stage2.verify_scenario3_evidence(
+            boot_log_text=running_log,
+            insert_event={"route": "transient-disk", "disc": "/tmp/sheepstation-disc.img"},
+            pre_attach_listing=[{"path": "/tmp/work.dsk", "installed": True, "mount_state": "mounted"}],
+            live_fingerprints={
+                "timezone": "Australia/Sydney",
+                "tz_dialog_text": "Host: AEST (GMT+10:00, DST off)",
+                "NS_GS_FLAG_SHEEPSSL_EFFECTIVE": "1",
+                "sheepssl_guide_url": "http://10.0.2.2:4430/",
+            },
+            suspend_while_attached_error="Detach SheepStation Disc",
+            detach_event={"disc": "/tmp/sheepstation-disc.img"},
+            post_detach_resume_boot_log=CLEAN_LOG,
+        )
 
     with pytest.raises(stage2.Stage2ContractError, match="Spike 3"):
         stage2.verify_scenario3_evidence(
@@ -236,11 +253,11 @@ def test_stage2_product_passes_tz_and_strips_ns_env(tmp_path, monkeypatch):
     emu.touch()
     monkeypatch.setenv("NS_M18_DISK_CLASSIC", "1")
     adapter = stage2.Stage2Product(
-        binary, tmp_path / "VMs", emulator=emu, disc=tmp_path / "disc", tz="America/Los_Angeles"
+        binary, tmp_path / "VMs", emulator=emu, disc=tmp_path / "disc", tz="Australia/Sydney"
     )
     env = adapter.environment()
     assert "NS_M18_DISK_CLASSIC" not in env
-    assert env["TZ"] == "America/Los_Angeles"
+    assert env["TZ"] == "Australia/Sydney"
 
 
 def test_create_requests_match_native_nvram_eligibility(tmp_path):

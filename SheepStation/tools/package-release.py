@@ -2280,7 +2280,7 @@ def sheepstation_disc_bundle_problems(bundle: Path, require_notice: bool = True)
         else:
             res_map = hfs.parse_resource_fork(vol.read_fork(companion, resource=True))
             proto = res_map.get(("SS93", 128))
-            if proto is None or proto[1] not in (b"SS93-v1", b"SHEEPSTATION-OS-RECEIPT/1"):
+            if proto is None or proto[1] != b"SHEEPSTATION-OS-RECEIPT/1":
                 problems.append("SheepStation Disc guest installer lacks SS93 #128 protocol resource")
     except Exception as exc:
         problems.append(f"SheepStation Disc installer is incompatible: {exc}")

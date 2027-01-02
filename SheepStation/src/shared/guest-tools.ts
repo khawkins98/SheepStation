@@ -155,7 +155,7 @@ export function setupDiscChoices(tools: boolean, updates: boolean, version: numb
   return `<div role="radiogroup" aria-label="When Finder opens">
     <label class="guest-tools-prompt-remember"><input type="radio" name="setup-disc" value="skip" checked> Start without extras</label>
     ${tools ? `<label class="guest-tools-prompt-remember"><input type="radio" name="setup-disc" value="tools" id="tools-after-install"> ${version >= 9 ? "Insert SheepStation Disc and start setup" : "Insert SheepStation Disc"} when Finder opens</label>
-    <p>Choose tools and apps to install from the unified SheepStation Disc. If needed, double-click <strong>Setup Guest Tools</strong> on the disc.</p>` : ""}
+    <p>Choose tools and apps to install from the unified SheepStation Disc. If needed, double-click <strong>SheepStation Setup</strong> on the disc.</p>` : ""}
     ${updates ? `<label class="guest-tools-prompt-remember"><input type="radio" name="setup-disc" value="runtime" id="runtime-after-install"> Choose runtime installers…</label>
     <p>For apps that ask for a newer CarbonLib or AppleScript. English Mac OS 9.2.2 only. You supply the installer disc file (.dsk) from a source you trust. Disconnect Shared Folders and back up first.</p>` : ""}
   </div>`;
@@ -225,11 +225,11 @@ export function guestToolsNotes(status: GuestToolsStatus | null | undefined): Gu
 
 /**
  * Toast copy shown after inserting the Guest Tools disc: points users to the top-level
- * "Setup Guest Tools" wizard on the disc (and notes standalone tool folders).
+ * "SheepStation Setup" wizard on the disc (and notes standalone tool folders).
  */
 export function guestToolsInsertedMessage(status?: GuestToolsStatus | null): string {
   const volumeName = status?.volumeName || "SheepStation";
-  return `Inserted SheepStation Disc -- look for "${volumeName}" on the Mac's desktop and double-click "Setup Guest Tools" (or open a tool or app installer folder directly).`;
+  return `Inserted SheepStation Disc -- look for "${volumeName}" on the Mac's desktop and double-click "SheepStation Setup" (or open a tool or app installer folder directly).`;
 }
 
 /**

@@ -472,12 +472,12 @@ describe("Guest Tools surfaces", () => {
     expect(guestToolsUpdateCue(unavailable)).toBeNull();
   });
 
-  it("points the insert toast to Setup Guest Tools and warms Guest Tools status in main.ts", () => {
+  it("points the insert toast to SheepStation Setup and warms Guest Tools status in main.ts", () => {
     const toast = guestToolsInsertedMessage(status());
     expect(toast).toContain("SheepStation Guest Tools");
-    expect(toast).toContain('"Setup Guest Tools"');
+    expect(toast).toContain('"SheepStation Setup"');
     expect(toast).not.toContain("Install Certificate");
-    expect(guestToolsInsertedMessage(null)).toContain('"Setup Guest Tools"');
+    expect(guestToolsInsertedMessage(null)).toContain('"SheepStation Setup"');
 
     expect(mediaModalsTs).toContain("guestToolsInsertedMessage(status)");
     expect(mediaModalsTs).not.toContain("const first = guestToolsNotes(status)[0]");

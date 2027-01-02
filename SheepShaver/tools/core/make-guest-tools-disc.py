@@ -1277,7 +1277,7 @@ def _resolve_guest_installer(explicit=None, artifact_dir=None, build_dir=None):
         sys.exit(f"{cand}: InstallOS93.bin must be a PowerPC PEF application")
     resources = hfs.parse_resource_fork(rf)
     proto = resources.get(("SS93", 128))
-    if proto is None or proto[1] not in (b"SS93-v1", b"SHEEPSTATION-OS-RECEIPT/1"):
+    if proto is None or proto[1] != b"SHEEPSTATION-OS-RECEIPT/1":
         sys.exit(f"{cand}: InstallOS93.bin lacks SS93 #128 protocol resource")
     return df, rf
 

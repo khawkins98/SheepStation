@@ -1096,7 +1096,7 @@ class Build(unittest.TestCase):
         guest_apps_fixture.pin_launcher_dir(self, art_dir, lock_path)
 
         ssp = gt._startup_screen_pict_mod()
-        inst_rsrc = gt._build_resource_fork_multi([(b"SS93", 128, 0, b"SS93-v1")])
+        inst_rsrc = gt._build_resource_fork_multi([(b"SS93", 128, 0, b"SHEEPSTATION-OS-RECEIPT/1")])
         inst_path = self.tmp / "InstallOS93.bin"
         inst_path.write_bytes(ssp.build_macbinary_ii(
             "InstallOS93", b"Joy!peffpwpc" + bytes(64), inst_rsrc,
@@ -1148,6 +1148,27 @@ class Build(unittest.TestCase):
         self.assertTrue((bundle / gt.UPGRADE_CATALOG_FILENAME).is_file())
         self.assertTrue((bundle / gt.UPGRADE_PIN_FILENAME).is_file())
         self.assertTrue((bundle / gt.UNIFIED_NOTICE).is_file())
+
+    def test_resolve_guest_installer_rejects_legacy_ss93_v1_protocol(self):
+        ssp = gt._startup_screen_pict_mod()
+        legacy_rsrc = gt._build_resource_fork_multi([(b"SS93", 128, 0, b"SS93-v1")])
+        legacy_path = self.tmp / "LegacyInstallOS93.bin"
+        legacy_path.write_bytes(ssp.build_macbinary_ii(
+            "InstallOS93", b"Joy!peffpwpc" + bytes(64), legacy_rsrc,
+            file_type=b"APPL", creator=b"SS93", fd_flags=0x0400,
+        ))
+        with self.assertRaises(SystemExit) as cm:
+            gt._resolve_guest_installer(explicit=legacy_path)
+        self.assertIn("SS93 #128", str(cm.exception))
+
+        valid_rsrc = gt._build_resource_fork_multi([(b"SS93", 128, 0, b"SHEEPSTATION-OS-RECEIPT/1")])
+        valid_path = self.tmp / "ValidInstallOS93.bin"
+        valid_path.write_bytes(ssp.build_macbinary_ii(
+            "InstallOS93", b"Joy!peffpwpc" + bytes(64), valid_rsrc,
+            file_type=b"APPL", creator=b"SS93", fd_flags=0x0400,
+        ))
+        df, _rf = gt._resolve_guest_installer(explicit=valid_path)
+        self.assertTrue(df.startswith(b"Joy!peffpwpc"))
 
     def test_artifact_dir_resolution_and_fail_closed(self):
         art_dir = self.tmp / "launchers"

@@ -242,6 +242,12 @@ def verify_scenario3_evidence(
         f"Spike 3 violation: Work Disk was not settled (mounted) before .Disk attach: {pre_attach_listing!r}",
     )
     require(bool(live_fingerprints.get("timezone")), "missing live timezone fingerprint")
+    if live_fingerprints.get("timezone") == "Australia/Sydney" or "tz_dialog_text" in live_fingerprints:
+        tz_diag = str(live_fingerprints.get("tz_dialog_text") or "")
+        require(
+            any(tok in tz_diag for tok in ("DST on", "AEDT")) and "+11" in tz_diag,
+            f"expected live DST-on timezone witness ('DST on'/'AEDT' and '+11'), got: {tz_diag!r}",
+        )
     require(
         "NS_GS_FLAG_SHEEPSSL_EFFECTIVE" in live_fingerprints,
         "missing NS_GS_FLAG_SHEEPSSL_EFFECTIVE fingerprint",
@@ -1061,6 +1067,8 @@ def _check_sheepssl_guide_in_ie5(
             and "[SHEEPSSL]" in log_now
             and "served=" in log_now
         ):
+            # Allow IE5 to finish rendering the 3,773-byte HTML body (<TT> SHA-1/MD5 fingerprints).
+            time.sleep(1.5)
             ctx.console.capture(ctx.leg_dir / "sheepssl-guide-ie5.png")
             break
         time.sleep(0.5)
@@ -1095,7 +1103,7 @@ def run_scenario3(args: argparse.Namespace) -> dict[str, Any]:
         private / "Library",
         emulator=args.emulator,
         disc=args.disc,
-        tz="America/Los_Angeles",
+        tz="Australia/Sydney",
     )
     req_path = root / "create.json"
     _write_json(
@@ -1194,8 +1202,8 @@ def run_scenario3(args: argparse.Namespace) -> dict[str, Any]:
         )
         tz_text = tz_snap["text"]
         require(
-            any(tok in tz_text for tok in ("PST", "PDT", "Los Angeles", "-08", "-07", "-8", "-7")),
-            f"expected live America/Los_Angeles timezone in Set Time Zone dialog:\n{tz_text}",
+            any(tok in tz_text for tok in ("DST on", "AEDT")) and "+11" in tz_text,
+            f"expected live DST-on Australia/Sydney timezone in Set Time Zone dialog:\n{tz_text}",
         )
         # Dismiss any follow-up confirmation alert if presented.
         time.sleep(0.8)
@@ -1263,7 +1271,8 @@ def run_scenario3(args: argparse.Namespace) -> dict[str, Any]:
         _stop_and_read_log(ro_home, ctx, root / "ro-subcheck-boot.log")
 
     live_fingerprints = {
-        "timezone": "America/Los_Angeles",
+        "timezone": "Australia/Sydney",
+        "tz_dialog_text": tz_text,
         "NS_GS_FLAG_SHEEPSSL_EFFECTIVE": "1",
         "sheepssl_guide_url": "http://10.0.2.2:4430/",
         "sha1_tbs": sha1_tbs,

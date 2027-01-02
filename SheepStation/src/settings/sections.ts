@@ -217,7 +217,7 @@ export function renderGuestToolsGroup(
       ${installSummary ? `<p class="ss-text-muted" id="guest-tools-install-status" data-guest-tools-install-status="${escapeAttr(installSummary.kind)}"><strong>Guest status:</strong> ${escapeHtml(installSummary.text)}</p>` : ""}
       ${updateCue ? `<p class="ss-text-muted" id="guest-tools-update" data-guest-tools-update><strong>Update available:</strong> ${escapeHtml(updateCue)}</p>` : ""}
       ${readiness.reason ? `<p class="ss-text-muted" id="guest-tools-reason"><strong>${escapeHtml(readiness.reason)}</strong></p>` : ""}
-      <p class="ss-text-muted">With the Mac running, choose Insert SheepStation Disc, open the disc on its desktop and double-click "Setup Guest Tools" (or open a tool or app installer folder directly). If you can’t see it, type “setup” in the disc window and press Command-O.</p>
+      <p class="ss-text-muted">With the Mac running, choose Insert SheepStation Disc, open the disc on its desktop and double-click "SheepStation Setup" (or open a tool or app installer folder directly). If you can’t see it, type “sheep” in the disc window and press Command-O.</p>
       ${notes}
     </div>`;
 }
@@ -257,7 +257,7 @@ function renderSheepSslSetting(sheepsslEngine: boolean | null | undefined, autom
           <option value="off" ${choice === "off" ? "selected" : ""}>Off</option>
         </select>
         ${reason ? `<p class="ss-text-muted" id="sheepssl-reason"><strong>${escapeHtml(reason)}</strong></p>` : ""}
-        <p class="ss-text-muted" id="sheepssl-help">${automaticNow ? `<strong id="sheepssl-automatic-now">${automaticNow}</strong> ` : ""}Lets classic browsers open secure (https://) web pages. macOS checks each site’s certificate. Each classic browser needs the SheepStation certificate installed once: start the Mac, choose Insert SheepStation Disc in its CD/DVD settings, and run "Setup Guest Tools" (or inside the Mac open <code>http://10.0.2.2:4430/</code>). Covers secure web pages (port 443) only. Automatic follows SheepStation’s default. Takes effect the next time this Mac starts.</p>
+        <p class="ss-text-muted" id="sheepssl-help">${automaticNow ? `<strong id="sheepssl-automatic-now">${automaticNow}</strong> ` : ""}Lets classic browsers open secure (https://) web pages. macOS checks each site’s certificate. Each classic browser needs the SheepStation certificate installed once: start the Mac, choose Insert SheepStation Disc in its CD/DVD settings, and run "SheepStation Setup" (or inside the Mac open <code>http://10.0.2.2:4430/</code>). Covers secure web pages (port 443) only. Automatic follows SheepStation’s default. Takes effect the next time this Mac starts.</p>
       </div>`;
 }
 
