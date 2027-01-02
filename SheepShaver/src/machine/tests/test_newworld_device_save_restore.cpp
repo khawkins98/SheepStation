@@ -722,8 +722,13 @@ static void test_newworld_machine_roundtrip_and_timers()
 	sched2.schedule_in(1000ull, [&stale_fired]() { stale_fired++; }, true);
 	assert(sched2.PendingCount() == 1);
 
+	/* A wake time from before the load belongs to another guest: it must not hold back the
+	 * Power key of the loaded one. */
+	m2.usb_ohci().resumed_ns = clk2.now_ns;
+
 	DeviceStateReader r1(w_blackout_off.Data());
 	assert(m2.LoadState(r1, clk2.now_ns) && r1.AtEnd());
+	assert(UsbOhciAwakeFor(&m2.usb_ohci(), 10000000000ull));
 
 	assert(m2.usb_hid_mouse().protocol == 0 && m2.usb_hid_mouse().dx == 300);
 

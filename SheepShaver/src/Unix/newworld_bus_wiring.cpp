@@ -1353,6 +1353,22 @@ static void usb_host_mouse_motion(void *opaque, int x, int y, bool relative)
 	}
 }
 
+struct UsbWakeGuestCall { uint64_t settle_ns; bool awake; };
+static void usb_wake_guest_locked(void *opaque)
+{
+	UsbWakeGuestCall *c = (UsbWakeGuestCall *)opaque;
+	c->awake = UsbOhciAwakeFor(&newworld_machine.usb_ohci(), c->settle_ns);
+	if (!c->awake)
+		UsbOhciHidMouseWakeup(&newworld_machine.usb_ohci()); /* no effect once it resumes */
+}
+
+bool newworld_wake_guest(uint64_t settle_ns)
+{
+	UsbWakeGuestCall c = { settle_ns, true };
+	MMIOBusWithRegion(USB_OHCI_CORE99_BASE, usb_wake_guest_locked, &c);
+	return c.awake;
+}
+
 static void usb_host_mouse_button(void *opaque, int button, bool down)
 {
 	const unsigned trace_record = usb_host_mouse_button_trace_take();

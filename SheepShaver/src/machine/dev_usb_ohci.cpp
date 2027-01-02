@@ -589,6 +589,15 @@ bool UsbOhciHidMouseWakeup(UsbOhci *u)
 	return interrupt != 0;
 }
 
+bool UsbOhciAwakeFor(const UsbOhci *u, uint64_t settle_ns)
+{
+	const uint32_t hcfs = u->control & OHCI_HCFS_MASK;
+	if (hcfs == OHCI_HCFS_SUSPEND || hcfs == OHCI_HCFS_RESUME)
+		return false;
+	return u->resumed_ns == 0 || u->now_ns == NULL ||
+	       u->now_ns(u->clock_opaque) - u->resumed_ns >= settle_ns;
+}
+
 static void ohci_write_hcca_frame(UsbOhci *u)
 {
 	if (u->hcca == 0 || u->memory == NULL)
@@ -969,6 +978,11 @@ void UsbOhciWrite(void *opaque, uint32_t addr, unsigned size, uint64_t value)
 			u->suspend_timer_active = 0;
 			u->suspend_offset_ns = 0;
 		}
+		/* Only leaving a suspend counts. The start of a boot goes from RESET to
+		 * OPERATIONAL and must not look like a wake. */
+		if (new_hcfs == OHCI_HCFS_OPERATIONAL && u->now_ns &&
+		    (old_hcfs == OHCI_HCFS_SUSPEND || old_hcfs == OHCI_HCFS_RESUME))
+			u->resumed_ns = u->now_ns(u->clock_opaque);
 		u->control = v;
 		u->last_hcfs = new_hcfs;
 		if (new_hcfs != old_hcfs &&
@@ -1447,6 +1461,7 @@ bool UsbOhci::LoadState(DeviceStateReader &r, uint64_t fresh_now_ns)
 	this->t0_offset_ns = elapsed_ns;
 	this->suspend_started_ns = susp_active ? fresh_now_ns : 0;
 	this->suspend_offset_ns = susp_active ? susp_elapsed_ns : 0;
+	this->resumed_ns = 0; /* belongs to the clock of the saving process */
 	this->suspend_timer_active = susp_active ? 1u : 0u;
 	this->control = control_v;
 	this->cmdstatus = cmdstatus_v;

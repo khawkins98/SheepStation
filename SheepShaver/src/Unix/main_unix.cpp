@@ -518,6 +518,11 @@ volatile int host_shutdown_requested = 0;
 volatile int host_restart_requested = 0;
 static void sigusr1_handler(int)
 {
+	// The last request wins. A Restart can still be pending while a sleeping guest wakes
+	// (power_request_waits_for_wake), and who then asks for Shut Down wants that. The other
+	// way round needs nothing: with both flags set, e2e_check_host_shutdown restarts.
+	// Clear before the set, so that a signal in between never leaves both flags clear.
+	host_restart_requested = 0;
 	host_shutdown_requested = 1;
 }
 static void sighup_handler(int)
