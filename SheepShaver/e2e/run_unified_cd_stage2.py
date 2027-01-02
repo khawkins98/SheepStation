@@ -1040,8 +1040,11 @@ def run_scenario3(args: argparse.Namespace) -> dict[str, Any]:
     created = adapter.create(req_path)
     vm_id = created["profile"]["id"]
     adapter.set_sheepssl(vm_id, "on")
-    adapter.create_work_disk(vm_id, "WorkDisk", 256)
     home = os93_setup.contained(adapter.library / vm_id, adapter.library)
+    if created["profile"].get("newworld_boot_role") != "installed":
+        with _launch_session(adapter, vm_id, home, root / "leg0-promote") as ctx:
+            _stop_and_read_log(home, ctx, root / "leg0-boot.log")
+    adapter.create_work_disk(vm_id, "WorkDisk", 256)
 
     bundle_dir = home / "snapshots" / "snap-s3-post-detach"
     with _launch_session(adapter, vm_id, home, root / "leg1") as ctx:
