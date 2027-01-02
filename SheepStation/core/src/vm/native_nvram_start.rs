@@ -12,6 +12,16 @@
 //! - No disk is opened or written, and nothing is imported from the legacy PRAM file.
 use super::*;
 
+/// Less free space than this on the Mac's volume, and no device is made.
+///
+/// The app's own small files still fit when almost nothing is free, but the engine's next write of
+/// the store then fails: it stops, leaves an unfinished file behind, and refuses every later start
+/// because of that file, also after space was freed (nvram_store_unix.cpp publish,
+/// nvram_launch_owner.cpp census). The store needs well under 100 KB; the rest is for the logs and
+/// disk writes of the same start. Nothing is reserved, so this does NOT help a Mac whose volume
+/// fills up while it runs.
+const SWITCH_ON_FREE_BYTES: u64 = 16 * 1024 * 1024;
+
 /// What a start did about a Mac that has no NVRAM device.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum NvramAtStart {
@@ -58,19 +68,24 @@ pub fn turn_on_native_nvram_at_start(id: &str, lease: &StorageLock) -> NvramAtSt
     if !due {
         return NvramAtStart::Unchanged;
     }
-    match bind_new_native_nvram(id, lease) {
+    match bind_new_native_nvram(id, lease, |_| {}) {
         Ok(()) => NvramAtStart::TurnedOn,
         Err(reason) => NvramAtStart::Failed(reason),
     }
 }
 
-/// Create a device and bind it to a Mac that has none. The one path for the Settings switch and
-/// for a cold start; `lease` must be this Mac's storage lease.
+/// Create a device and bind it to a Mac that has none. The one path for the Settings switch, a
+/// cold start and OS 9.3 setup; `lease` must be this Mac's storage lease.
 ///
 /// The intent is written first, then checked as the launch will check it, and one manifest save
-/// binds it. If a step fails, the files of this attempt are renamed aside (never deleted), so
-/// the Mac can start as before.
-pub(super) fn bind_new_native_nvram(id: &str, lease: &StorageLock) -> Result<(), String> {
+/// binds it, together with what the caller changes in `also`. If a step fails, the files of this
+/// attempt are renamed aside (never deleted) and neither change is saved, so the Mac can start as
+/// before.
+pub(super) fn bind_new_native_nvram(
+    id: &str,
+    lease: &StorageLock,
+    also: impl FnOnce(&mut VmProfile),
+) -> Result<(), String> {
     let bundle = vm_dir_for(id);
     let doing = "turn on Remember PRAM settings";
     lease
@@ -78,6 +93,12 @@ pub(super) fn bind_new_native_nvram(id: &str, lease: &StorageLock) -> Result<(),
         .map_err(|e| format!("Cannot {doing}: {e}"))?;
     crate::nvram_ownership::require_legacy_bundle(&bundle, doing)?;
     crate::nvram_ownership::require_no_full_state_transition(&bundle)?;
+    if available_space(&bundle)? < SWITCH_ON_FREE_BYTES {
+        return Err(format!(
+            "There is not enough free space on the disk that holds this Mac. Free at least {} MB.",
+            SWITCH_ON_FREE_BYTES / (1024 * 1024)
+        ));
+    }
     let bound = lease
         .begin_new_device(&bundle, crate::nvram_ownership::CONTEXT_DIGEST)
         .map_err(|e| format!("Could not create this Mac's NVRAM device: {e}"))
@@ -91,6 +112,7 @@ pub(super) fn bind_new_native_nvram(id: &str, lease: &StorageLock) -> Result<(),
                 if let Some(tools) = vm.guest_tools_installed.as_mut() {
                     tools.tz_installed = false;
                 }
+                also(vm);
             })
         });
     let Err(error) = bound else { return Ok(()) };

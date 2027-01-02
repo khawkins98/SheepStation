@@ -55,9 +55,14 @@ pub(super) fn validate_os93_request(
     Ok(())
 }
 
-/// Only the two-disc flow has a verified same-process restart. Do not silently
-/// enable PRAM for existing Macs, or change their memory or graphics settings.
-pub fn require_os93_machine(profile: &VmProfile) -> Result<(), String> {
+/// The installer's Restart has to find the hard disk, and Startup Disk keeps that in PRAM.
+const OS93_NEEDS_PRAM: &str = "Use the universal Mac OS 9.2.2 ROM and turn on Remember PRAM settings so Startup Disk can restart from the hard disk.";
+
+/// What a Mac needs before 9.3 setup begins. Only the two-disc flow has a verified same-process
+/// restart. A Mac that is due its own PRAM may begin, because `begin_os93_setup` gives it the
+/// device that its next start would have given it. A recorded Off is refused, and so are memory
+/// and graphics settings that do not fit: those are the user's choices, never changed silently.
+pub fn require_os93_candidate(profile: &VmProfile) -> Result<(), String> {
     if !profile.is_native_separate_newworld()
         || profile.disposable
         || crate::system_architecture::effective(profile) != crate::system_architecture::COHERENT
@@ -79,17 +84,24 @@ pub fn require_os93_machine(profile: &VmProfile) -> Result<(), String> {
                 .into(),
         );
     }
-    if native_nvram_due(profile) {
-        return Err("Start this Mac once and shut it down. SheepStation then gives it its own PRAM, which the 9.3 installer needs to restart from the hard disk.".into());
-    }
-    if profile.native_nvram_device.is_none()
+    if (profile.native_nvram_device.is_none() && !native_nvram_due(profile))
         || profile.native_nvram_disabled
         || profile
             .rom_override
             .as_deref()
             .is_some_and(|s| !s.is_empty())
     {
-        return Err("Use the universal Mac OS 9.2.2 ROM and turn on Remember PRAM settings so Startup Disk can restart from the hard disk.".into());
+        return Err(OS93_NEEDS_PRAM.into());
+    }
+    Ok(())
+}
+
+/// The same for a setup that starts now. By then the Mac must have its device: a start that could
+/// not make one goes on without it, and setup must not.
+pub fn require_os93_machine(profile: &VmProfile) -> Result<(), String> {
+    require_os93_candidate(profile)?;
+    if profile.native_nvram_device.is_none() {
+        return Err(OS93_NEEDS_PRAM.into());
     }
     Ok(())
 }
@@ -118,20 +130,22 @@ pub fn require_os93_snapshot_save(profile: &VmProfile) -> Result<(), String> {
 }
 
 /// Begin or retry from the Library. The caller preflights the CD and companion
-/// first. Commit the media, boot role and explicit consent together.
+/// first. Commit the media, boot role and explicit consent together, and with them the NVRAM
+/// device of a Mac that is still due one: a device that cannot be made leaves the Mac as it was,
+/// instead of a setup whose start has to be refused.
 pub fn begin_os93_setup(id: &str, cd: &str, lease: &StorageLock) -> Result<VmProfile, String> {
     let vm_dir = vm_dir_for(id);
     lease.owns_bundle(&vm_dir).map_err(|e| e.to_string())?;
     if crate::snapshots::has_suspended_snapshot(&crate::snapshots::snapshots_root(&vm_dir))? {
         return Err("Resume this Mac and shut it down before starting 9.3 setup.".into());
     }
-    let mut profiles = load_manifest();
+    let profiles = load_manifest();
     require_reference_not_foreign_in(id, Path::new(cd), &profiles)?;
     let vm = profiles
-        .iter_mut()
+        .iter()
         .find(|p| p.id == id)
         .ok_or_else(|| format!("Mac '{id}' not found"))?;
-    require_os93_machine(vm)?;
+    require_os93_candidate(vm)?;
     if !vm.is_installed_newworld() && vm.os93_setup.is_none() {
         return Err("Finish setting up Mac OS 9.2.2 on this Mac first.".into());
     }
@@ -147,16 +161,20 @@ pub fn begin_os93_setup(id: &str, cd: &str, lease: &StorageLock) -> Result<VmPro
             return Err("SheepStation OS is already installed on this Mac.".into());
         }
     }
-    vm.os93_setup = Some(Os93Setup::Pending);
-    // The active attempt now suppresses receipts until adoption succeeds.
-    vm.os93_setup_deferred = false;
-    vm.installer_media = Some(cd.to_owned());
-    vm.newworld_boot_role = Some(NEWWORLD_BOOT_INSTALLER.into());
-    vm.newworld_boot_detail = None;
-    vm.last_modified = Some(now_timestamp());
-    let updated = vm.clone();
-    save_manifest_checked(&profiles)?;
-    Ok(updated)
+    let begin = |vm: &mut VmProfile| {
+        vm.os93_setup = Some(Os93Setup::Pending);
+        // The active attempt now suppresses receipts until adoption succeeds.
+        vm.os93_setup_deferred = false;
+        vm.installer_media = Some(cd.to_owned());
+        vm.newworld_boot_role = Some(NEWWORLD_BOOT_INSTALLER.into());
+        vm.newworld_boot_detail = None;
+    };
+    if native_nvram_due(vm) {
+        bind_new_native_nvram(id, lease, begin)?;
+    } else {
+        update_metadata(id, begin)?;
+    }
+    get_profile(id)
 }
 
 #[cfg(test)]

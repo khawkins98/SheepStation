@@ -4520,7 +4520,7 @@ fn native_nvram_refusal_names_both_remedies_only_where_they_help() {
     }));
     let message = super::native_nvram_refusal_message(&on, "its NVRAM store is missing.");
     assert!(
-        message.starts_with("This Mac's saved PRAM settings can't be used right now"),
+        message.starts_with("This Mac's PRAM can't be used right now"),
         "{message}"
     );
     assert!(message.contains("Mac Settings -> PRAM, turn off Remember PRAM settings"));

@@ -872,6 +872,16 @@ isolated_nvram_scenario!(
         let spare = create_spare_mac_profile(&open.id, None).unwrap();
         assert!(admit(&spare).unwrap().is_some());
         assert_eq!(cold_start_nvram(&spare.id), NvramAtStart::Unchanged);
+        // An older Spare Mac without one stays Off until its user turns it on. That one choice is
+        // enough, and the checks of a Spare Mac's start accept the result.
+        let old_spare = create_spare_mac_profile(&late.id, None).unwrap();
+        update_metadata(&old_spare.id, |vm| vm.native_nvram_disabled = false).unwrap();
+        assert_eq!(cold_start_nvram(&old_spare.id), NvramAtStart::Unchanged);
+        let on = set_native_nvram(&old_spare.id, true).unwrap();
+        let bundle = vm_dir_for(&on.id);
+        let prefs = crate::prefs::load_prefs(&bundle.join("prefs")).unwrap();
+        recheck_spare_mac_at_launch(&on, &bundle, &prefs).unwrap();
+        assert!(admit(&on).unwrap().is_some());
     }
 );
 
@@ -969,6 +979,16 @@ isolated_nvram_scenario!(
         let aside = set_aside_folders(&mac.id);
         assert_eq!(aside.len(), 1);
         assert_eq!(fs::read_dir(&aside[0]).unwrap().count(), 3, "renamed, not deleted");
+
+        // Hardly any space left. The small files of this attempt would still fit, but the engine's
+        // first write would not, and it then refuses every later start as well.
+        *TEST_AVAILABLE_SPACE.lock().unwrap() = Some(300 * 1024);
+        let outcome = cold_start_nvram(&mac.id);
+        *TEST_AVAILABLE_SPACE.lock().unwrap() = Some(TEST_FIXTURE_FREE_SPACE_BYTES);
+        let NvramAtStart::Failed(reason) = outcome else { panic!("{outcome:?}") };
+        assert!(reason.contains("free space"), "{reason}");
+        starts_as_before("no space");
+        assert_eq!(set_aside_folders(&mac.id).len(), 1, "nothing was written this time");
 
         // The folder cannot be made at all.
         fs::set_permissions(&bundle, fs::Permissions::from_mode(0o555)).unwrap();
@@ -1103,20 +1123,65 @@ isolated_nvram_scenario!(
 );
 
 isolated_nvram_scenario!(
-    os93_setup_says_what_to_do_about_a_mac_that_is_still_due_its_device,
-    os93_setup_says_what_to_do_about_a_mac_that_is_still_due_its_device_isolated_worker,
-    "vm::tests::os93_setup_says_what_to_do_about_a_mac_that_is_still_due_its_device_isolated_worker",
+    os93_setup_gives_a_mac_that_is_due_its_device_with_the_setup_or_changes_nothing,
+    os93_setup_gives_a_mac_that_is_due_its_device_with_the_setup_or_changes_nothing_isolated_worker,
+    "vm::tests::os93_setup_gives_a_mac_that_is_due_its_device_with_the_setup_or_changes_nothing_isolated_worker",
     || {
-        // Settings shows "On" for such a Mac, so "turn it on" would be advice nobody can follow.
-        let mac = eligible_mac_without_device();
-        update_metadata(&mac.id, |vm| vm.machine_capability = Some("enhanced".into())).unwrap();
-        let due = require_os93_machine(&get_profile(&mac.id).unwrap()).unwrap_err();
-        assert!(due.contains("Start this Mac once"), "{due}");
-        let off = set_native_nvram(&mac.id, false).unwrap();
-        let off = require_os93_machine(&off).unwrap_err();
-        assert!(off.contains("turn on Remember PRAM settings"), "{off}");
-        set_native_nvram(&mac.id, true).unwrap();
-        require_os93_machine(&get_profile(&mac.id).unwrap()).unwrap();
+        // Settings shows "On" for such a Mac, and the start after this step would give it the
+        // device, so refusing it here only sent its user away for one more start.
+        let cd = vm_library_dir().join("Mac OS 9.2.2.iso");
+        fs::write(&cd, b"checked by the caller").unwrap();
+        let cd = cd.to_str().unwrap();
+        let ready = || {
+            let mac = eligible_mac_without_device();
+            update_metadata(&mac.id, |vm| {
+                vm.machine_capability = Some("enhanced".into());
+                vm.newworld_boot_role = Some(NEWWORLD_BOOT_INSTALLED.into());
+            })
+            .unwrap();
+            get_profile(&mac.id).unwrap()
+        };
+        let mac = ready();
+        let begin = || begin_os93_setup(&mac.id, cd, &lock_storage(&mac.id).unwrap());
+        let unchanged = |what: &str| {
+            let after = get_profile(&mac.id).unwrap();
+            assert_eq!(
+                serde_json::to_value(&after).unwrap(),
+                serde_json::to_value(&mac).unwrap(),
+                "{what}"
+            );
+            assert_eq!(admit(&after).unwrap(), None, "{what}: the Mac still starts");
+        };
+
+        // A device that cannot be made leaves neither half behind, and says why.
+        *TEST_MANIFEST_SAVE_ERROR.lock().unwrap() = true;
+        let refused = begin();
+        *TEST_MANIFEST_SAVE_ERROR.lock().unwrap() = false;
+        assert!(refused.unwrap_err().contains("injected manifest save failure"));
+        unchanged("library not saved");
+        *TEST_AVAILABLE_SPACE.lock().unwrap() = Some(300 * 1024);
+        let refused = begin();
+        *TEST_AVAILABLE_SPACE.lock().unwrap() = Some(TEST_FIXTURE_FREE_SPACE_BYTES);
+        let refused = refused.unwrap_err();
+        assert!(refused.contains("free space"), "{refused}");
+        unchanged("no space");
+
+        let pending = begin().unwrap();
+        assert_eq!(pending.os93_setup, Some(Os93Setup::Pending));
+        assert!(pending.boots_native_newworld_installer());
+        assert!(admit(&pending).unwrap().is_some(), "the start that follows has the device");
+        require_os93_machine(&pending).unwrap();
+        assert_eq!(cold_start_nvram(&mac.id), NvramAtStart::Unchanged, "once");
+
+        // A recorded Off is the user's answer: refused, with the way to change it.
+        let off = ready();
+        set_native_nvram(&off.id, false).unwrap();
+        let why = begin_os93_setup(&off.id, cd, &lock_storage(&off.id).unwrap()).unwrap_err();
+        assert!(why.contains("turn on Remember PRAM settings"), "{why}");
+        let off = get_profile(&off.id).unwrap();
+        assert_eq!((off.native_nvram_device, off.os93_setup), (None, None));
+        // The launch itself accepts no promise: without the device its Restart finds no hard disk.
+        assert!(require_os93_machine(&ready()).is_err());
     }
 );
 

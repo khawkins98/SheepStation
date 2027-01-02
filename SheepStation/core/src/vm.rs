@@ -2788,7 +2788,7 @@ pub fn set_native_nvram(id: &str, on: bool) -> Result<VmProfile, String> {
             if let Some(reason) = profile_native_nvram_unavailable_reason(&profile) {
                 return Err(format!("Remember PRAM settings is unavailable for this Mac: {reason}"));
             }
-            bind_new_native_nvram(id, &lease)?;
+            bind_new_native_nvram(id, &lease, |_| {})?;
         }
         (false, has_device) => {
             let can_have_one =

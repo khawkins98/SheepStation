@@ -3087,7 +3087,7 @@ pub(crate) fn native_nvram_refusal_message(profile: &VmProfile, detail: &str) ->
         detail.to_string()
     }
 }
-pub(crate) const NATIVE_NVRAM_REFUSAL_HEADLINE: &str =    "This Mac's saved PRAM settings can't be used right now (they are missing, damaged or belong to another Mac).";
+pub(crate) const NATIVE_NVRAM_REFUSAL_HEADLINE: &str =    "This Mac's PRAM can't be used right now (it was not created completely, is missing or damaged, or belongs to another Mac).";
 pub(crate) const NATIVE_NVRAM_REFUSAL_REMEDY: &str =    "In Mac Settings -> PRAM, turn off Remember PRAM settings to start with standard settings and keep your saved PRAM. Or choose Reset PRAM... to archive the old settings and start fresh.";
 /// Engine-side refusal marker (nvram_native_wire.cpp `refuse`). Printed whatever the
 /// diagnostics switch says, so the app can name the remedy when the emulator stops early.
@@ -3112,7 +3112,7 @@ fn restores_without_nvram(env_vars: Option<&HashMap<String, String>>, restoring:
 /// Tell the user, once per event, that a start turned Remember PRAM settings on or could not.
 /// The Library turns this into words (`nativeNvramStartNotice`); without an app (acceptance
 /// CLI) it is one more JSON line for the caller.
-fn report_nvram_at_start(
+pub(crate) fn report_nvram_at_start(
     app: Option<&tauri::AppHandle>,
     profile: &VmProfile,
     outcome: &vm::NvramAtStart,
