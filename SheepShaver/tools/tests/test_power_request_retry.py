@@ -56,7 +56,12 @@ def program(emul_op, main, wiring):
 using uint8=uint8_t;using uint32=uint32_t;using int16=int16_t;using uint64=uint64_t;
 #define EMULATED_PPC 0
 static bool power_off_requested=false,restart_requested=false;
-static volatile int host_shutdown_requested=0,host_restart_requested=0;
+// A signal can land between any two reads of the request flags: signal_at=n sends Shut Down
+// right after the n-th read from now.
+static int signal_at=0;static void sigusr1_handler(int);
+struct Flag {int v=0;operator int(){int seen=v;if(signal_at&&--signal_at==0)sigusr1_handler(0);return seen;}
+ Flag &operator=(int n){v=n;return *this;}};
+static Flag host_shutdown_requested,host_restart_requested;
 static bool host_quiet=false,power_held=false,reads_ok=true;
 static int muted=0,unmuted=0,action_downs=0;
 struct Edge {bool down;int code;};static std::vector<Edge> edges;
@@ -72,7 +77,8 @@ static void pass(unsigned s){stopped(s);guest_ns+=s*1000000000ull;}
 // and its handler discards a press in the 480 Ticks after it woke.
 static UsbOhci usb;static UsbHidMouse mouse;static uint64_t woke_ns;static int heard=0;
 static struct {UsbOhci &usb_ohci(){return usb;}} newworld_machine;
-bool MMIOBusWithRegion(uint32_t a,void (*fn)(void *),void *o){assert(a==USB_OHCI_CORE99_BASE);fn(o);return true;}
+static bool has_usb=true;
+bool MMIOBusWithRegion(uint32_t a,void (*fn)(void *),void *o){assert(a==USB_OHCI_CORE99_BASE);if(has_usb)fn(o);return has_usb;}
 static uint32_t usb_state(){return usb.control&OHCI_HCFS_MASK;}
 static void usb_set(uint32_t state){UsbOhciWrite(&usb,USB_OHCI_CORE99_BASE+OHCI_CONTROL,4,state);}
 static void sleeps(){usb_set(OHCI_HCFS_SUSPEND);pass(1);}
@@ -267,6 +273,15 @@ int main(){
  // the limit of the wait must stand still too, or the key comes too early and is lost.
  fresh();sleeps();sigusr1_handler(0);call(2);pass(3);stopped(30);call(50);
  assert(count(true,0x7f)==0);pass(7);call();assert(s_shutdown_phase==HOLD&&heard==1);
+ // A machine without this USB controller never waits.
+ fresh();has_usb=false;sigusr1_handler(0);call();assert(s_shutdown_phase==HOLD&&count(true,0x7f)==1);has_usb=true;
+ // The signal lands while the idle pass looks at the flags of a sleeping guest.
+ int landed=0;
+ for(int at=1;at<=8;++at){fresh();sleeps();signal_at=at;call();
+  if(signal_at){signal_at=0;break;}
+  ++landed;assert(count(true,0x7f)==0);call(2);pass(10);call();assert(s_shutdown_phase==HOLD&&heard==1);
+ }
+ assert(landed>=2);
  // The user changes their mind during the wait: the last request wins, both ways.
  for(int restart=0;restart<2;++restart){fresh();sleeps();
   if(restart)sigusr1_handler(0);else sighup_handler(0);
@@ -372,7 +387,7 @@ int main(){
             "acknowledgement": ("if (power_off_requested || restart_requested)", "if (false)"),
             "drop-initial-intent": ("if (s_shutdown_phase != 0)", "if (true)"),
             "keep-retired-intent": ("if (s_shutdown_phase != 0)", "if (false)"),
-            "no-wake": ("else if (power_request_waits_for_wake())", "else if (false)"),
+            "no-wake": ("if (power_request_waits_for_wake())", "if (false)"),
             "short-settle": ("settle_ns = 10000000000ull", "settle_ns = 5000000000ull"),
             "endless-wait": ("if (!awake && now - s_power_wake_t < give_up_s)", "if (!awake)"),
             "wake-unasked": ("if (!host_restart_requested && !host_shutdown_requested)", "if (false)"),
@@ -382,6 +397,8 @@ int main(){
             "wake-not-sent": ("\t\tUsbOhciHidMouseWakeup(&newworld_machine.usb_ohci()); /* no effect", "\t\t; /* no effect"),
             "wake-when-awake": ("\tif (!c->awake)\n", "\tif (c->awake)\n"),
             "wake-answer-inverted": ("return c.awake;", "return !c.awake;"),
+            "late-signal": ("\t\t\treturn;\t// a signal that lands now", "\t\t\t;\t// a signal that lands now"),
+            "no-usb-waits": ("UsbWakeGuestCall c = { settle_ns, true };", "UsbWakeGuestCall c = { settle_ns, false };"),
             "restart-stays": ("host_restart_requested = 0;\n\thost_shutdown_requested = 1;", "host_shutdown_requested = 1;"),
         }
         with tempfile.TemporaryDirectory(prefix="power-request-retry-") as temp:

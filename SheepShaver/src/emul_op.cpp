@@ -2682,9 +2682,11 @@ static void e2e_check_host_shutdown(void)
 		keypath_accumulate();
 
 	if (s_shutdown_phase == PH_IDLE) {
-		if (!host_restart_requested && !host_shutdown_requested)
+		if (!host_restart_requested && !host_shutdown_requested) {
 			s_power_wake_t = -1.0;	// a retired request must not shorten the next wait
-		else if (power_request_waits_for_wake())
+			return;	// a signal that lands now is for the next pass, or it would skip the wait
+		}
+		if (power_request_waits_for_wake())
 			return;
 		if (host_restart_requested) {
 			// Both flags set means that Restart was asked for last (sigusr1_handler).
