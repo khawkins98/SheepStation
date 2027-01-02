@@ -161,7 +161,7 @@ int main(){
  ticks(300);call();call();ticks(400);call(40);
  assert(action_downs==0&&s_dialog_dwell.samples==0);
  // New requests during HOLD cannot cancel or advance its owed release, even
- // with unreadable metadata. Both bits coalesce with existing Restart priority.
+ // with unreadable metadata. The last one is done after it.
  fresh();start_restart();sigusr1_handler(0);sighup_handler(0);reads_ok=false;release();
  call();assert(s_shutdown_phase==HOLD&&s_action_kind==1&&count(true,0x7f)==2);
  assert(!host_restart_requested&&!host_shutdown_requested);call(4);assert(!power_held);
@@ -267,6 +267,13 @@ int main(){
  // the limit of the wait must stand still too, or the key comes too early and is lost.
  fresh();sleeps();sigusr1_handler(0);call(2);pass(3);stopped(30);call(50);
  assert(count(true,0x7f)==0);pass(7);call();assert(s_shutdown_phase==HOLD&&heard==1);
+ // The user changes their mind during the wait: the last request wins, both ways.
+ for(int restart=0;restart<2;++restart){fresh();sleeps();
+  if(restart)sigusr1_handler(0);else sighup_handler(0);
+  call(2);pass(4);if(restart)sighup_handler(0);else sigusr1_handler(0);
+  call(50);assert(count(true,0x7f)==0);pass(6);call();assert(s_shutdown_phase==HOLD&&heard==1);
+  release();ready();assert(count(true,restart?0x0f:0x24)==1&&action_downs==1);
+ }
  // A request retired during the wait must not use up the wait of the next one.
  fresh();sleeps();mouse.remote_wakeup=false;sigusr1_handler(0);call();host_shutdown_requested=0;
  pass(60);call();sigusr1_handler(0);call();assert(s_shutdown_phase==IDLE&&count(true,0x7f)==0);
@@ -375,6 +382,7 @@ int main(){
             "wake-not-sent": ("\t\tUsbOhciHidMouseWakeup(&newworld_machine.usb_ohci()); /* no effect", "\t\t; /* no effect"),
             "wake-when-awake": ("\tif (!c->awake)\n", "\tif (c->awake)\n"),
             "wake-answer-inverted": ("return c.awake;", "return !c.awake;"),
+            "restart-stays": ("host_restart_requested = 0;\n\thost_shutdown_requested = 1;", "host_shutdown_requested = 1;"),
         }
         with tempfile.TemporaryDirectory(prefix="power-request-retry-") as temp:
             cpp = Path(temp) / "retry.cpp"

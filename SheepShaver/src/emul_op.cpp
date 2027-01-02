@@ -2687,7 +2687,7 @@ static void e2e_check_host_shutdown(void)
 		else if (power_request_waits_for_wake())
 			return;
 		if (host_restart_requested) {
-			// Existing Restart precedence for coalesced bits, not last-wins.
+			// Both flags set means that Restart was asked for last (sigusr1_handler).
 			host_restart_requested = 0;
 			host_shutdown_requested = 0;
 			s_action_kind = 1;
