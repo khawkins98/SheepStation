@@ -96,6 +96,7 @@ KEY_PATHSPECS = (
     "docs/newworld-boot/fixtures",
     "SheepShaver/tools/testdata/hfs-fitted-names.json",
     "SheepShaver/tools/sheeplib/catalog-seed.json",
+    "SheepShaver/tools/guest-tools/sheepstation-apps-disc.lock.json",
     "SheepShaver/tools/core/sheep",  # main.rs embeds the launcher via top-level symlink
 )
 

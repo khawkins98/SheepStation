@@ -600,7 +600,7 @@ void ns_guest_settings_read_capability(uint32_t out_regs[4]) {
 	if (!out_regs)
 		return;
 	const bool enhanced = s_machine_capability_enhanced.load(std::memory_order_acquire);
-	out_regs[0] = NS_GS_CAP_HEADER | (enhanced ? NS_GS_CAP_FLAG_ENHANCED : 0u);
+	out_regs[0] = NS_GS_CAP_HEADER | (enhanced ? (uint32_t)NS_GS_CAP_FLAG_ENHANCED : 0u);
 	out_regs[1] = 0u;
 	out_regs[2] = 0u;
 	out_regs[3] = 0u;
@@ -624,7 +624,7 @@ void ns_guest_settings_encode_timezone(int32_t gmt_offset_sec,
 	}
 	char clean_name[NS_GS_TZNAME_MAX_LEN + 1];
 	const size_t name_len = sanitize_tzname(tz_name, clean_name);
-	const uint32_t dst_bit = is_dst ? NS_GS_TZ_FLAG_DST : 0u;
+	const uint32_t dst_bit = is_dst ? (uint32_t)NS_GS_TZ_FLAG_DST : 0u;
 	out_regs[0] = NS_GS_TZ_HEADER |
 	              NS_GS_TZ_FLAG_VALID |
 	              dst_bit |
