@@ -91,6 +91,8 @@ alone does not help. In use this is hidden, because the host writes the right ti
 (`$20C`) once a second. While Mac OS **sleeps** it reads the clock chip itself about once a second,
 gets no answer and stores 0, so the menu clock that is still on the screen shows 12:00 AM. It is
 right again after the wake. With the wire on, Cuda answers the reads and the clock stays right.
+All of this is the desktop machine type. The laptop type is UNMEASURED: there this disk refuses
+Sleep ("some system software is missing").
 
 ## Components
 
