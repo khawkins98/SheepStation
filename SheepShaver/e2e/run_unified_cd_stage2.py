@@ -838,6 +838,7 @@ def run_scenario2(args: argparse.Namespace) -> dict[str, Any]:
         )
         _close_finder_windows(ctx.guard, ctx.console, ctx.ui_dir)
 
+        bundle_dir.parent.mkdir(parents=True, exist_ok=True)
         snap_reply = ctx.guard.action(lambda: rpc.rpc_save_snapshot(ctx.client, bundle_dir, clock_policy_mode=1))
         require(snap_reply.get("ok") is True, f"save snapshot failed: {snap_reply}")
         retain_reply = adapter.retain_snapshot(vm_id, bundle_dir, label="faithful-atapi")
@@ -1070,6 +1071,7 @@ def run_scenario3(args: argparse.Namespace) -> dict[str, Any]:
         # Detach .Disk cleanly, then save snapshot and resume cleanly.
         detach_event = adapter.detach_sheepstation_disc(vm_id, disc_path)
         require(ctx.guard.action(ctx.client.volume_list).by_path(disc_path) is None, ".Disk still listed after detach")
+        bundle_dir.parent.mkdir(parents=True, exist_ok=True)
         snap_ok = ctx.guard.action(lambda: rpc.rpc_save_snapshot(ctx.client, bundle_dir, clock_policy_mode=1))
         require(snap_ok.get("ok") is True, f"snapshot failed after .Disk detach: {snap_ok}")
         adapter.retain_snapshot(vm_id, bundle_dir, label="s3-post-detach")
