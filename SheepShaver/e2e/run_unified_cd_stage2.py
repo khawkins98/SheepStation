@@ -597,7 +597,7 @@ def _stop_and_read_log(
 
 def _snapshot(guard: Stage2OwnedLaunch, ui_dir: Path) -> uidump.Snapshot:
     with uidump.foreground_snapshots():
-        return guard.action(lambda: uidump.snapshot(ui_dir, timeout=12))
+        return guard.action(lambda: uidump.retry_unavailable(ui_dir, timeout=12))
 
 
 def _close_finder_windows(guard: Stage2OwnedLaunch, console: Any, ui_dir: Path, *, timeout: float = 20.0) -> None:
